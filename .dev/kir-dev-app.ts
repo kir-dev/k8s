@@ -699,7 +699,9 @@ export class KirDevApp {
         const networkPolicyName = options.networkPolicyName ?? "allow-postgres";
 
         // The host cluster applies a default-deny ingress NetworkPolicy to pods
-        // in `vc2`; allow external traffic to reach Postgres on TCP 5432.
+        // in `vc2`; allow external traffic to reach Postgres on TCP 5432, and
+        // keep in-cluster access open for the CNPG operator (8000) and
+        // Prometheus metrics scraping (9187).
         new kube.KubeNetworkPolicy(this.scope, networkPolicyName, {
             metadata: { name: networkPolicyName, labels: this.labels },
             spec: {
@@ -711,6 +713,19 @@ export class KirDevApp {
                             {
                                 protocol: "TCP",
                                 port: kube.IntOrString.fromNumber(5432),
+                            },
+                        ],
+                    },
+                    {
+                        from: [{ namespaceSelector: {} }],
+                        ports: [
+                            {
+                                protocol: "TCP",
+                                port: kube.IntOrString.fromNumber(8000),
+                            },
+                            {
+                                protocol: "TCP",
+                                port: kube.IntOrString.fromNumber(9187),
                             },
                         ],
                     },

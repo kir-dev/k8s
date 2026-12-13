@@ -11,7 +11,6 @@
  *      * GarageCluster/GarageKey declare operator defaults to prevent ArgoCD drift
  *      * `versions.ts` image strings match the Renovate custom regex
  */
-import { $ } from "bun";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { parseAllDocuments } from "yaml";
@@ -180,28 +179,61 @@ const topDirs = readdirSync(ROOT, { withFileTypes: true })
 
 let totalResources = 0;
 
-// 1. Validate cdk8s apps in both Production and Development environments (in parallel)
-const cdk8sDirs = topDirs.filter((dir) => existsSync(join(ROOT, dir, "app.ts")));
-const cdk8sTasks = cdk8sDirs.flatMap((dir) =>
-    (
-        [
-            ["prod", "https://github.com/kir-dev/k8s"],
-            ["dev", "git://git-server.argocd.svc.cluster.local:9418/k8s.git"],
-        ] as const
-    ).map(async ([envLabel, repoUrl]) => {
-        const result = await $`bun .dev/cdk8s-synth.ts --stdout ${dir}`
-            .cwd(ROOT)
-            .env({ ...process.env, ARGOCD_APP_SOURCE_REPO_URL: repoUrl })
-            .quiet()
-            .nothrow();
-        if (result.exitCode !== 0) {
-            errors.push(`${dir} (${envLabel}): synth failed:\n${result.stderr.toString()}`);
-            return 0;
+async function runCapture(
+    cmd: string[],
+    env?: Record<string, string | undefined>,
+): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    const proc = Bun.spawn(cmd, {
+        cwd: ROOT,
+        env,
+        stdout: "pipe",
+        stderr: "pipe",
+    });
+    const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+    ]);
+    return { exitCode, stdout, stderr };
+}
+
+async function mapConcurrent<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+    const results: R[] = new Array(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const idx = next++;
+            results[idx] = await fn(items[idx]);
         }
-        return validateManifests(`${dir} (${envLabel})`, result.stdout.toString());
-    }),
-);
-for (const count of await Promise.all(cdk8sTasks)) totalResources += count;
+    });
+    await Promise.all(workers);
+    return results;
+}
+
+// 1. Validate cdk8s apps in both Production and Development environments
+const cdk8sJobs = topDirs
+    .filter((dir) => existsSync(join(ROOT, dir, "app.ts")))
+    .flatMap((dir) =>
+        (
+            [
+                ["prod", "https://github.com/kir-dev/k8s"],
+                ["dev", "git://git-server.argocd.svc.cluster.local:9418/k8s.git"],
+            ] as const
+        ).map(([envLabel, repoUrl]) => ({ dir, envLabel, repoUrl })),
+    );
+for (const count of await mapConcurrent(cdk8sJobs, 4, async ({ dir, envLabel, repoUrl }) => {
+    const result = await runCapture(["bun", ".dev/cdk8s-synth.ts", "--stdout", dir], {
+        ...process.env,
+        ARGOCD_APP_SOURCE_REPO_URL: repoUrl,
+    });
+    if (result.exitCode !== 0) {
+        errors.push(`${dir} (${envLabel}): synth failed:\n${result.stderr}`);
+        return 0;
+    }
+    return validateManifests(`${dir} (${envLabel})`, result.stdout);
+})) {
+    totalResources += count;
+}
 
 // 2. Validate raw YAML directories and `.dev/git-server.yaml`
 for (const dir of topDirs) {
@@ -214,18 +246,19 @@ for (const dir of topDirs) {
 }
 totalResources += validateManifests(".dev/git-server.yaml", readFileSync(join(ROOT, ".dev/git-server.yaml"), "utf-8"));
 
-// 3. Optionally validate Kustomize + Helm charts (in parallel)
+// 3. Optionally validate Kustomize + Helm charts
 if (includeKustomize) {
     const kustomizeDirs = topDirs.filter((dir) => existsSync(join(ROOT, dir, "kustomization.yaml")));
-    const kustomizeTasks = kustomizeDirs.map(async (dir) => {
-        const result = await $`kubectl kustomize --enable-helm ${dir}`.cwd(ROOT).quiet().nothrow();
+    for (const count of await mapConcurrent(kustomizeDirs, 4, async (dir) => {
+        const result = await runCapture(["kubectl", "kustomize", "--enable-helm", dir]);
         if (result.exitCode !== 0) {
-            errors.push(`${dir} (kustomize): build failed:\n${result.stderr.toString()}`);
+            errors.push(`${dir} (kustomize): build failed:\n${result.stderr}`);
             return 0;
         }
-        return validateManifests(`${dir} (kustomize)`, result.stdout.toString());
-    });
-    for (const count of await Promise.all(kustomizeTasks)) totalResources += count;
+        return validateManifests(`${dir} (kustomize)`, result.stdout);
+    })) {
+        totalResources += count;
+    }
 }
 
 // 4. Validate Renovate regex matches all image refs in versions.ts

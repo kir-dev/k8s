@@ -329,7 +329,7 @@ async function status(): Promise<void> {
         const reason =
             [...initStatuses, ...statuses]
                 .map((c) => c.state?.waiting?.reason ?? c.state?.terminated?.reason ?? c.lastState?.terminated?.reason)
-                .find(Boolean) ??
+                .find((r) => Boolean(r) && r !== "Completed") ??
             p.status?.phase ??
             "Unknown";
         console.log(

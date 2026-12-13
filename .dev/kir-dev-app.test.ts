@@ -156,6 +156,13 @@ describe("KirDevApp", () => {
         expect(np?.metadata.name).toBe("allow-postgres");
         expect(np?.spec.podSelector.matchLabels).toEqual({ "cnpg.io/cluster": "pubdb-db" });
         expect(np?.spec.ingress[0].ports[0]).toEqual({ protocol: "TCP", port: 5432 });
+        expect(np?.spec.ingress[1]).toEqual({
+            from: [{ namespaceSelector: {} }],
+            ports: [
+                { protocol: "TCP", port: 8000 },
+                { protocol: "TCP", port: 9187 },
+            ],
+        });
 
         const svc = objs.find((o) => o.kind === "Service" && o.spec.type === "LoadBalancer");
         expect(svc?.metadata.name).toBe("pubdb-db");
