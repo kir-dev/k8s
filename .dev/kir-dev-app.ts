@@ -829,6 +829,20 @@ export class KirDevApp {
                         size: garage.GarageClusterV1Beta2SpecStorageDataSize.fromString(volumes[0].size),
                     },
                     podDisruptionBudget: { enabled: false },
+                    securityContext: {
+                        runAsNonRoot: true,
+                        runAsUser: 1000,
+                        runAsGroup: 1000,
+                        fsGroup: 1000,
+                        fsGroupChangePolicy: "OnRootMismatch",
+                        seccompProfile: { type: "RuntimeDefault" },
+                    },
+                    containerSecurityContext: {
+                        allowPrivilegeEscalation: false,
+                        readOnlyRootFilesystem: true,
+                        runAsNonRoot: true,
+                        capabilities: { drop: ["ALL"] },
+                    },
                     resources: garageResources(GARAGE_RESOURCES),
                 },
                 network: {
@@ -1227,6 +1241,14 @@ export class KirDevApp {
                         copyMethod: volsync.ReplicationDestinationSpecResticCopyMethod.SNAPSHOT,
                         volumeSnapshotClassName,
                         cacheStorageClassName: options.storageClassName,
+                        moverSecurityContext: {
+                            runAsNonRoot: true,
+                            runAsUser: 1000,
+                            runAsGroup: 1000,
+                            fsGroup: 1000,
+                            fsGroupChangePolicy: "OnRootMismatch",
+                            seccompProfile: { type: "RuntimeDefault" },
+                        },
                     },
                 },
             });
@@ -1246,6 +1268,14 @@ export class KirDevApp {
                         // Pin the restic cache PVC's class: otherwise it
                         // falls back to the cluster default.
                         cacheStorageClassName: options.storageClassName,
+                        moverSecurityContext: {
+                            runAsNonRoot: true,
+                            runAsUser: 1000,
+                            runAsGroup: 1000,
+                            fsGroup: 1000,
+                            fsGroupChangePolicy: "OnRootMismatch",
+                            seccompProfile: { type: "RuntimeDefault" },
+                        },
                         retain: {
                             daily: options.retain?.daily ?? 7,
                             weekly: options.retain?.weekly ?? 4,

@@ -64,7 +64,7 @@ controlPlane:
         storageClass: memory-ssd
 
 policies:
-  podSecurityStandard: baseline
+  podSecurityStandard: restricted
 
   resourceQuota:
     enabled: false

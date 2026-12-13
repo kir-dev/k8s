@@ -47,9 +47,6 @@ export default singletonApp({ namespace: "argocd" }, (scope) => {
                 ...PLATFORM_NAMESPACES.map((namespace) => ({ name: "in-cluster", namespace })),
                 // kube-prometheus-stack manages Service/ks-coredns in kube-system.
                 { name: "in-cluster", namespace: "kube-system" },
-                // Helm subcharts without explicit metadata.namespace (e.g. loki-minio / volsync
-                // under Kustomize helmCharts) may target the default namespace.
-                { name: "in-cluster", namespace: "default" },
             ],
             clusterResourceWhitelist: [
                 { group: "", kind: "Namespace" },
