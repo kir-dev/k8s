@@ -40,6 +40,10 @@ export default singletonApp({ namespace: "argocd" }, (scope) => {
             description: "Cluster platform operators, ingress, monitoring, and GitOps controllers",
             sourceRepos: [environment.k8sRepoUrl],
             destinations: [
+                // Applications in ApplicationSet omit `destination.namespace` (every manifest
+                // declares its own namespace); Argo CD still validates each resource's namespace
+                // against the explicit allowlist below.
+                { name: "in-cluster", namespace: "" },
                 ...PLATFORM_NAMESPACES.map((namespace) => ({ name: "in-cluster", namespace })),
                 // kube-prometheus-stack manages Service/ks-coredns in kube-system.
                 { name: "in-cluster", namespace: "kube-system" },
