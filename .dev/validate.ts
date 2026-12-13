@@ -69,10 +69,9 @@ function parseQuantity(raw: string | number): number | null {
     return value * (multipliers[unit] ?? 1);
 }
 
-function validateContainer(source: string, workload: string, container: any, isInit: boolean): void {
-    const label = `${source} | ${workload} [${isInit ? "init:" : ""}${container.name}]`;
-    const req = container.resources?.requests ?? {};
-    const lim = container.resources?.limits ?? {};
+function validateResources(label: string, resources: any): void {
+    const req = resources?.requests ?? {};
+    const lim = resources?.limits ?? {};
 
     for (const key of ["cpu", "memory", "ephemeral-storage"] as const) {
         if (req[key] === undefined) {
@@ -89,6 +88,11 @@ function validateContainer(source: string, workload: string, container: any, isI
             }
         }
     }
+}
+
+function validateContainer(source: string, workload: string, container: any, isInit: boolean): void {
+    const label = `${source} | ${workload} [${isInit ? "init:" : ""}${container.name}]`;
+    validateResources(label, container.resources);
 
     const seenEnv = new Set<string>();
     for (const env of container.env ?? []) {
@@ -134,7 +138,21 @@ function validateManifests(source: string, yamlText: string): number {
             for (const c of podSpec.containers ?? []) validateContainer(source, id, c, false);
         }
 
+        if (kind === "Cluster" && String(obj.apiVersion ?? "").startsWith("postgresql.cnpg.io/")) {
+            validateResources(`${source} | ${id}`, obj.spec?.resources);
+        }
+        if (kind === "ObjectStore" && String(obj.apiVersion ?? "").startsWith("barmancloud.cnpg.io/")) {
+            validateResources(`${source} | ${id} [sidecar]`, obj.spec?.instanceSidecarConfiguration?.resources);
+        }
+        if (
+            (kind === "Prometheus" || kind === "Alertmanager") &&
+            String(obj.apiVersion ?? "").startsWith("monitoring.coreos.com/")
+        ) {
+            validateResources(`${source} | ${id}`, obj.spec?.resources);
+        }
+
         if (kind === "GarageCluster") {
+            validateResources(`${source} | ${id}`, obj.spec?.storage?.resources);
             if (obj.spec?.storage?.dataFsync === undefined || obj.spec?.storage?.metadataFsync === undefined) {
                 errors.push(
                     `${source} | ${id}: GarageCluster must declare storage.dataFsync and storage.metadataFsync`,
@@ -162,14 +180,15 @@ const topDirs = readdirSync(ROOT, { withFileTypes: true })
 
 let totalResources = 0;
 
-// 1. Validate cdk8s apps in both Production and Development environments
-for (const dir of topDirs) {
-    if (!existsSync(join(ROOT, dir, "app.ts"))) continue;
-
-    for (const [envLabel, repoUrl] of [
-        ["prod", "https://github.com/kir-dev/k8s"],
-        ["dev", "git://git-server.argocd.svc.cluster.local:9418/k8s.git"],
-    ] as const) {
+// 1. Validate cdk8s apps in both Production and Development environments (in parallel)
+const cdk8sDirs = topDirs.filter((dir) => existsSync(join(ROOT, dir, "app.ts")));
+const cdk8sTasks = cdk8sDirs.flatMap((dir) =>
+    (
+        [
+            ["prod", "https://github.com/kir-dev/k8s"],
+            ["dev", "git://git-server.argocd.svc.cluster.local:9418/k8s.git"],
+        ] as const
+    ).map(async ([envLabel, repoUrl]) => {
         const result = await $`bun .dev/cdk8s-synth.ts --stdout ${dir}`
             .cwd(ROOT)
             .env({ ...process.env, ARGOCD_APP_SOURCE_REPO_URL: repoUrl })
@@ -177,11 +196,12 @@ for (const dir of topDirs) {
             .nothrow();
         if (result.exitCode !== 0) {
             errors.push(`${dir} (${envLabel}): synth failed:\n${result.stderr.toString()}`);
-            continue;
+            return 0;
         }
-        totalResources += validateManifests(`${dir} (${envLabel})`, result.stdout.toString());
-    }
-}
+        return validateManifests(`${dir} (${envLabel})`, result.stdout.toString());
+    }),
+);
+for (const count of await Promise.all(cdk8sTasks)) totalResources += count;
 
 // 2. Validate raw YAML directories and `.dev/git-server.yaml`
 for (const dir of topDirs) {
@@ -194,17 +214,18 @@ for (const dir of topDirs) {
 }
 totalResources += validateManifests(".dev/git-server.yaml", readFileSync(join(ROOT, ".dev/git-server.yaml"), "utf-8"));
 
-// 3. Optionally validate Kustomize + Helm charts
+// 3. Optionally validate Kustomize + Helm charts (in parallel)
 if (includeKustomize) {
-    for (const dir of topDirs) {
-        if (!existsSync(join(ROOT, dir, "kustomization.yaml"))) continue;
+    const kustomizeDirs = topDirs.filter((dir) => existsSync(join(ROOT, dir, "kustomization.yaml")));
+    const kustomizeTasks = kustomizeDirs.map(async (dir) => {
         const result = await $`kubectl kustomize --enable-helm ${dir}`.cwd(ROOT).quiet().nothrow();
         if (result.exitCode !== 0) {
             errors.push(`${dir} (kustomize): build failed:\n${result.stderr.toString()}`);
-            continue;
+            return 0;
         }
-        totalResources += validateManifests(`${dir} (kustomize)`, result.stdout.toString());
-    }
+        return validateManifests(`${dir} (kustomize)`, result.stdout.toString());
+    });
+    for (const count of await Promise.all(kustomizeTasks)) totalResources += count;
 }
 
 // 4. Validate Renovate regex matches all image refs in versions.ts

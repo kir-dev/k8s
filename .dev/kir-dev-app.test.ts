@@ -199,4 +199,60 @@ describe("KirDevApp", () => {
         const restoredGc = restoreObjs.find((o) => o.kind === "GarageCluster");
         expect(restoredGc?.spec.storage.data.dataSourceRef.name).toBe("garage-data-restore-snap");
     });
+
+    test("workload volumes use Recreate strategy, Delete=false PVC, optional restic backup, and reject replicas > 1", () => {
+        const app = createKirDevApp("vol-app");
+        app.addDocker({
+            image: "ghcr.io/kir-dev/vol:v1",
+            volumes: [
+                {
+                    name: "uploads",
+                    mountPath: "/data",
+                    size: "2Gi",
+                    backup: {
+                        provider: createBackblaze("vol-backups").withPrefix("restic/"),
+                        schedule: "50 3 * * *",
+                    },
+                },
+            ],
+        });
+
+        const objs = synthObjects(app.build());
+        const deploy = objs.find((o) => o.kind === "Deployment");
+        expect(deploy?.spec.strategy).toEqual({ type: "Recreate" });
+        expect(deploy?.spec.template.spec.containers[0].volumeMounts).toEqual([
+            { name: "uploads", mountPath: "/data" },
+        ]);
+
+        const pvc = objs.find((o) => o.kind === "PersistentVolumeClaim");
+        expect(pvc?.metadata.name).toBe("vol-app-uploads");
+        expect(pvc?.metadata.annotations["argocd.argoproj.io/sync-options"]).toBe("Delete=false");
+
+        const repSrc = objs.find((o) => o.kind === "ReplicationSource");
+        expect(repSrc?.spec.sourcePVC).toBe("vol-app-uploads");
+        expect(repSrc?.spec.trigger.schedule).toBe("50 3 * * *");
+
+        const bad = createKirDevApp("vol-bad");
+        bad.addDocker({
+            image: "ghcr.io/kir-dev/vol:v1",
+            replicas: 2,
+            volumes: [{ name: "uploads", mountPath: "/data", size: "1Gi" }],
+        });
+        expect(() => bad.build()).toThrow(/only have one replica/);
+    });
+
+    test("supports publishing multiple alias hosts with distinct names and middlewares", () => {
+        const app = createKirDevApp("site");
+        const http = app.addDocker({ image: "ghcr.io/kir-dev/site:v1" }).port(3000);
+        http.publish("site.hu");
+        http.publish("www.site.hu", { name: "site-www", middlewares: ["site-redirect@kubernetescrd"] });
+
+        const ingresses = synthObjects(app.build()).filter((o) => o.kind === "Ingress");
+        expect(ingresses).toHaveLength(2);
+        const www = ingresses.find((i) => i.metadata.name === "site-www");
+        expect(www?.spec.tls[0].secretName).toBe("site-www-tls-cert");
+        expect(www?.metadata.annotations["traefik.ingress.kubernetes.io/router.middlewares"]).toBe(
+            "site-redirect@kubernetescrd",
+        );
+    });
 });

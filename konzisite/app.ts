@@ -8,9 +8,6 @@
 
 import { createKirDevApp } from "../.dev/kir-dev-app.ts";
 
-const app = createKirDevApp("konzisite", {
-    namespace: "konzisite",
-    createNamespace: true,
-});
+const app = createKirDevApp("konzisite");
 
 export default app.build();

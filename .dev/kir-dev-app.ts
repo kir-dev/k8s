@@ -792,8 +792,6 @@ export class KirDevApp {
         ] as const;
 
         const volumeStorage = (volume: (typeof volumes)[number]) => ({
-            type: garage.GarageClusterV1Beta2SpecStorageDataType.PERSISTENT_VOLUME_CLAIM,
-            size: garage.GarageClusterV1Beta2SpecStorageDataSize.fromString(volume.size),
             storageClassName,
             labels: garageBackupLabels,
             dataSourceRef: restoring
@@ -1355,63 +1353,44 @@ function tcpProbe(options: ProbeOptions, defaultPort: string): kube.Probe {
     };
 }
 
+function mapQuantities<T>(
+    set: Record<string, string> | undefined,
+    fromString: (value: string) => T,
+): Record<string, T> | undefined {
+    return set && Object.fromEntries(Object.entries(set).map(([key, value]) => [key, fromString(value)]));
+}
+
+function mapResources<L, R>(
+    spec: ResourceSpec,
+    limit: (value: string) => L,
+    request: (value: string) => R,
+): { limits?: Record<string, L>; requests?: Record<string, R> } {
+    return {
+        limits: mapQuantities(spec.limits, limit),
+        requests: mapQuantities(spec.requests, request),
+    };
+}
+
 function kubeResources(spec: ResourceSpec): kube.ResourceRequirements {
-    const quantities = (set?: Record<string, string>) =>
-        set && Object.fromEntries(Object.entries(set).map(([key, value]) => [key, kube.Quantity.fromString(value)]));
-    return { limits: quantities(spec.limits), requests: quantities(spec.requests) };
+    return mapResources(spec, kube.Quantity.fromString, kube.Quantity.fromString);
 }
 
 function cnpgResources(spec: ResourceSpec): cnpg.ClusterSpecResources {
-    return {
-        limits:
-            spec.limits &&
-            Object.fromEntries(
-                Object.entries(spec.limits).map(([key, value]) => [
-                    key,
-                    cnpg.ClusterSpecResourcesLimits.fromString(value),
-                ]),
-            ),
-        requests:
-            spec.requests &&
-            Object.fromEntries(
-                Object.entries(spec.requests).map(([key, value]) => [
-                    key,
-                    cnpg.ClusterSpecResourcesRequests.fromString(value),
-                ]),
-            ),
-    };
+    return mapResources(spec, cnpg.ClusterSpecResourcesLimits.fromString, cnpg.ClusterSpecResourcesRequests.fromString);
 }
 
 function barmanResources(spec: Required<ResourceSpec>): barman.ObjectStoreSpecInstanceSidecarConfigurationResources {
-    return {
-        limits: Object.fromEntries(
-            Object.entries(spec.limits).map(([key, value]) => [
-                key,
-                barman.ObjectStoreSpecInstanceSidecarConfigurationResourcesLimits.fromString(value),
-            ]),
-        ),
-        requests: Object.fromEntries(
-            Object.entries(spec.requests).map(([key, value]) => [
-                key,
-                barman.ObjectStoreSpecInstanceSidecarConfigurationResourcesRequests.fromString(value),
-            ]),
-        ),
-    };
+    return mapResources(
+        spec,
+        barman.ObjectStoreSpecInstanceSidecarConfigurationResourcesLimits.fromString,
+        barman.ObjectStoreSpecInstanceSidecarConfigurationResourcesRequests.fromString,
+    );
 }
 
 function garageResources(spec: Required<ResourceSpec>): garage.GarageClusterV1Beta2SpecStorageResources {
-    return {
-        limits: Object.fromEntries(
-            Object.entries(spec.limits).map(([key, value]) => [
-                key,
-                garage.GarageClusterV1Beta2SpecStorageResourcesLimits.fromString(value),
-            ]),
-        ),
-        requests: Object.fromEntries(
-            Object.entries(spec.requests).map(([key, value]) => [
-                key,
-                garage.GarageClusterV1Beta2SpecStorageResourcesRequests.fromString(value),
-            ]),
-        ),
-    };
+    return mapResources(
+        spec,
+        garage.GarageClusterV1Beta2SpecStorageResourcesLimits.fromString,
+        garage.GarageClusterV1Beta2SpecStorageResourcesRequests.fromString,
+    );
 }

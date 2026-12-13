@@ -8,29 +8,20 @@
 // cannot contain dots.
 
 import * as traefik from "../imports/traefik.io.ts";
-import * as environment from "../.dev/environment.ts";
+import { isProduction } from "../.dev/environment.ts";
 import { createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
 import { versions } from "./versions.ts";
-
-const production = environment.environment == "Production";
 
 // Per-app Backblaze B2 bucket, shared by the CNPG/Barman DB backups
 // (`postgres/` prefix) and the VolSync/restic Garage-volume backups
 // (`restic/` prefix).
-const b2 = createBackblaze({
-    endpoint: "https://s3.eu-central-003.backblazeb2.com",
-    region: "eu-central-003",
-    bucket: production ? "kir-dev-hu-backups" : "kir-dev-hu-test",
-});
+const b2 = createBackblaze(isProduction ? "kir-dev-hu-backups" : "kir-dev-hu-test");
 
-const app = createKirDevApp("kir-dev-hu", {
-    namespace: "kir-dev-hu",
-    createNamespace: true,
-});
+const app = createKirDevApp("kir-dev-hu");
 
 const db = app.addPostgres({
     image: "ghcr.io/cloudnative-pg/postgresql:17.5",
-    backup: production
+    backup: isProduction
         ? {
               provider: b2.withPrefix("postgres/"),
               schedule: "0 20 3 * * *",
@@ -41,7 +32,7 @@ const db = app.addPostgres({
 
 const s3 = app.addGarage({
     buckets: ["kir-dev-hu-media"],
-    backup: production
+    backup: isProduction
         ? {
               provider: b2.withPrefix("restic/"),
               schedule: "40 3 * * *",
@@ -64,7 +55,7 @@ const server = app.addDocker({
         // Set manually in production (`kir-dev-hu-secrets`):
         //   PAYLOAD_SECRET:
         //   NEXT_PUBLIC_PLAUSIBLE_URL: (optional)
-        PAYLOAD_SECRET: production ? manualSecret() : "local-development-secret",
+        PAYLOAD_SECRET: isProduction ? manualSecret() : "local-development-secret",
         NEXT_PUBLIC_PLAUSIBLE_URL: manualSecret({ optional: true }),
     },
     // Hit a Payload route so Payload's initialization (including

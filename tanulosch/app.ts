@@ -6,9 +6,6 @@
 
 import { createKirDevApp } from "../.dev/kir-dev-app.ts";
 
-const app = createKirDevApp("tanulosch", {
-    namespace: "tanulosch",
-    createNamespace: true,
-});
+const app = createKirDevApp("tanulosch");
 
 export default app.build();

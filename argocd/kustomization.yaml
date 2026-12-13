@@ -25,9 +25,8 @@ helmCharts:
         params:
           # Serialize manifest generation. cdk8s apps are allowed to be
           # processed concurrently (ArgoCD does so for all non-kustomize
-          # sources), but they share the bun/cdk8s caches and each
-          # `cdk8s:import` fans out to 16 processes — concurrent generations
-          # race on the cache and can OOM the sidecar.
+          # sources), but they share the bun/cdk8s caches in /tmp and
+          # concurrent generations can race on the cache or spike memory.
           # https://argo-cd.readthedocs.io/en/stable/operator-manual/argocd-cmd-params-cm.yaml
           reposerver.parallelism.limit: "1"
 

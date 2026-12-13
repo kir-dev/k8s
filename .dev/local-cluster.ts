@@ -228,7 +228,19 @@ async function up(): Promise<void> {
     const { default: applicationSet } = await import("../application-set/app.ts");
     await kubectlApplyCdk8sApp(applicationSet, { serverSide: true });
 
-    await sync();
+    await refreshArgoCd();
+}
+
+/** Trigger Argo CD to re-read the ApplicationSet and any existing Applications. */
+async function refreshArgoCd(): Promise<void> {
+    await check(
+        $`kubectl -n argocd annotate applicationset/apps argocd.argoproj.io/application-set-refresh=true --overwrite`,
+        "refresh ApplicationSet",
+    );
+    await check(
+        $`kubectl -n argocd annotate applications --all argocd.argoproj.io/refresh=normal --overwrite`,
+        "refresh Applications",
+    );
 }
 
 /** Reconnect nested vCluster port-forwards (k3d -> vc-kirdev -> vc2). */
@@ -254,16 +266,7 @@ async function sync(): Promise<void> {
     }
 
     await publishHead();
-
-    // Refresh Argo CD
-    await check(
-        $`kubectl -n argocd annotate applicationset/apps argocd.argoproj.io/application-set-refresh=true --overwrite`,
-        "refresh ApplicationSet",
-    );
-    await check(
-        $`kubectl -n argocd annotate applications --all argocd.argoproj.io/refresh=normal --overwrite`,
-        "refresh Applications",
-    );
+    await refreshArgoCd();
 }
 
 /** Print a concise status overview of Argo CD apps, unhealthy pods, and manual secrets. */
@@ -271,7 +274,7 @@ async function status(): Promise<void> {
     await assertLocalContext();
 
     const appsRaw = await text($`kubectl -n argocd get applications -o json`);
-    const apps = (JSON.parse(appsRaw).items ?? []) as {
+    const apps = ((appsRaw ? JSON.parse(appsRaw).items : undefined) ?? []) as {
         metadata: { name: string };
         status?: {
             sync?: { status?: string };
@@ -293,29 +296,40 @@ async function status(): Promise<void> {
         console.log(`  ${icon} ${app.metadata.name.padEnd(26)} ${syncStatus.padEnd(10)} ${healthStatus}${extra}`);
     }
 
+    type ContainerStatus = {
+        ready: boolean;
+        restartCount: number;
+        state?: Record<string, { reason?: string }>;
+        lastState?: Record<string, { reason?: string }>;
+    };
     const podsRaw = await text($`kubectl get pods -A -o json`);
-    const pods = (JSON.parse(podsRaw).items ?? []) as {
+    const pods = ((podsRaw ? JSON.parse(podsRaw).items : undefined) ?? []) as {
         metadata: { namespace: string; name: string };
         status?: {
             phase?: string;
-            containerStatuses?: { ready: boolean; restartCount: number; state?: Record<string, { reason?: string }> }[];
+            initContainerStatuses?: ContainerStatus[];
+            containerStatuses?: ContainerStatus[];
         };
     }[];
     const problemPods = pods.filter((p) => {
         const phase = p.status?.phase;
         if (phase === "Succeeded") return false;
+        const initStatuses = p.status?.initContainerStatuses ?? [];
         const statuses = p.status?.containerStatuses ?? [];
         const allReady = statuses.length > 0 && statuses.every((c) => c.ready);
-        const restarts = statuses.reduce((acc, c) => acc + c.restartCount, 0);
+        const restarts = [...initStatuses, ...statuses].reduce((acc, c) => acc + c.restartCount, 0);
         return phase !== "Running" || !allReady || restarts > 0;
     });
     console.log(`\nPods (${pods.length} total, ${problemPods.length} with issues/restarts):`);
     for (const p of problemPods) {
+        const initStatuses = p.status?.initContainerStatuses ?? [];
         const statuses = p.status?.containerStatuses ?? [];
         const ready = `${statuses.filter((c) => c.ready).length}/${statuses.length}`;
-        const restarts = statuses.reduce((acc, c) => acc + c.restartCount, 0);
+        const restarts = [...initStatuses, ...statuses].reduce((acc, c) => acc + c.restartCount, 0);
         const reason =
-            statuses.map((c) => c.state?.waiting?.reason ?? c.state?.terminated?.reason).find(Boolean) ??
+            [...initStatuses, ...statuses]
+                .map((c) => c.state?.waiting?.reason ?? c.state?.terminated?.reason ?? c.lastState?.terminated?.reason)
+                .find(Boolean) ??
             p.status?.phase ??
             "Unknown";
         console.log(
@@ -324,7 +338,7 @@ async function status(): Promise<void> {
     }
 
     const secretsRaw = await text($`kubectl get secrets -A -o json`);
-    const secrets = (JSON.parse(secretsRaw).items ?? []) as {
+    const secrets = ((secretsRaw ? JSON.parse(secretsRaw).items : undefined) ?? []) as {
         metadata: { namespace: string; name: string; annotations?: Record<string, string> };
         data?: Record<string, string>;
     }[];
