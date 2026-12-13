@@ -19,6 +19,9 @@ helmCharts:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+      extraVolumes:
+        - name: tempo-data
+          emptyDir: {}
       tempo:
         repository: grafana/tempo
         securityContext:
@@ -27,6 +30,9 @@ helmCharts:
           capabilities:
             drop:
               - ALL
+        extraVolumeMounts:
+          - name: tempo-data
+            mountPath: /var/tempo
         resources:
           limits:
             cpu: 300m

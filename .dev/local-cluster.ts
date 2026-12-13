@@ -187,8 +187,10 @@ async function seedDevGrafanaSecret(): Promise<void> {
 
     const password = randomBytes(18).toString("base64url");
     await check($`kubectl apply -f ${join(ROOT, "monitoring/monitoring.yaml")}`);
+    // Use server-side apply with a distinct field manager so Argo CD's SSA on the
+    // metadata-only Secret manifest never adopts or clears the `data` field.
     await check(
-        $`kubectl -n monitoring create secret generic grafana-admin-credentials --from-literal=admin-user=admin --from-literal=admin-password=${password} --dry-run=client -o yaml | kubectl apply -f -`,
+        $`kubectl -n monitoring create secret generic grafana-admin-credentials --from-literal=admin-user=admin --from-literal=admin-password=${password} --dry-run=client -o yaml | kubectl apply --server-side --field-manager=manual-secret -f -`,
     );
     console.log("✓ seeded local Grafana admin credentials in secret monitoring/grafana-admin-credentials");
 }
