@@ -6,6 +6,14 @@
 
 loki:
   auth_enabled: false
+  podSecurityContext:
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
   commonConfig:
     replication_factor: 1
   schemaConfig:
@@ -41,6 +49,15 @@ singleBinary:
   extraEnv:
     - name: GOMEMLIMIT
       value: 400MiB
+
+memcached:
+  podSecurityContext:
+    runAsNonRoot: true
+    runAsUser: 11211
+    runAsGroup: 11211
+    fsGroup: 11211
+    seccompProfile:
+      type: RuntimeDefault
 
 chunksCache:
   writebackSizeLimit: 10MB
@@ -81,6 +98,66 @@ lokiCanary:
       ephemeral-storage: 200Mi
 minio:
   enabled: true
+  securityContext:
+    enabled: true
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    fsGroup: 1000
+    fsGroupChangePolicy: OnRootMismatch
+    seccompProfile:
+      type: RuntimeDefault
+  containerSecurityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: false
+    capabilities:
+      drop:
+        - ALL
+  postJob:
+    securityContext:
+      enabled: true
+      runAsNonRoot: true
+      runAsUser: 1000
+      runAsGroup: 1000
+      fsGroup: 1000
+      seccompProfile:
+        type: RuntimeDefault
+  makeBucketJob:
+    securityContext:
+      enabled: true
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+          - ALL
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+        ephemeral-storage: 0
+      limits:
+        cpu: 200m
+        memory: 128Mi
+        ephemeral-storage: 100Mi
+  makeUserJob:
+    securityContext:
+      enabled: true
+    containerSecurityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop:
+          - ALL
+    resources:
+      requests:
+        cpu: 50m
+        memory: 64Mi
+        ephemeral-storage: 0
+      limits:
+        cpu: 200m
+        memory: 128Mi
+        ephemeral-storage: 100Mi
   resources:
     requests:
       cpu: 100m
@@ -94,6 +171,13 @@ minio:
     storageClass: memory-hdd
 gateway:
   affinity: { } # allow scheduling 2 gateways on the same node, needed when updating
+  podSecurityContext:
+    fsGroup: 101
+    runAsGroup: 101
+    runAsNonRoot: true
+    runAsUser: 101
+    seccompProfile:
+      type: RuntimeDefault
   resources:
     requests:
       cpu: 100m

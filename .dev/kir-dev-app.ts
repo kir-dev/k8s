@@ -81,6 +81,17 @@ export class Interpolated extends EnvRef {
     }
 }
 
+export interface ManualSecretOptions {
+    key?: string;
+    optional?: boolean;
+    /**
+     * Development-only placeholder written to `${app.name}-secrets` ONLY when
+     * `environment === "Development"`. Never emitted in Production and never
+     * placed in a ConfigMap.
+     */
+    devValue?: string;
+}
+
 /**
  * A key of the app's manually-populated `${app.name}-secrets` Secret. The env
  * var name defaults to the map key; pass an explicit key to reuse one value
@@ -93,17 +104,19 @@ export class ManualSecret extends EnvRef {
     constructor(
         readonly key?: string,
         readonly optional = false,
+        readonly devValue?: string,
     ) {
         super();
     }
     apply(name: string, app: KirDevApp): kube.EnvVar[] {
         const key = this.key ?? name;
-        return new SecretKeyRef(app.appSecrets(), key, name, this.optional).apply(name);
+        const secretName = app.registerAppSecretKey(key, { optional: this.optional, devValue: this.devValue });
+        return new SecretKeyRef(secretName, key, name, this.optional).apply(name);
     }
 }
 
-export function manualSecret(options: { key?: string; optional?: boolean } = {}): ManualSecret {
-    return new ManualSecret(options.key, options.optional);
+export function manualSecret(options: ManualSecretOptions = {}): ManualSecret {
+    return new ManualSecret(options.key, options.optional, options.devValue);
 }
 
 /**
@@ -220,16 +233,44 @@ export interface KirDevAppOptions {
     labels?: Record<string, string>;
     /** Emit `argocd.argoproj.io/sync-wave` annotations. Default true. */
     syncWaves?: boolean;
+    /**
+     * Pod Security Admission `enforce` level applied to the created Namespace.
+     * Defaults to `"restricted"` (`audit` and `warn` are always `"restricted"`).
+     * Set to `"baseline"` only if an operator-managed pod in the namespace
+     * cannot yet satisfy the Restricted profile.
+     */
+    podSecurityStandard?: "restricted" | "baseline";
 }
 
+/** Digest-pinned CloudNativePG PostgreSQL images (multi-arch OCI indexes). */
+export const POSTGRES_IMAGES = {
+    v17_5: "ghcr.io/cloudnative-pg/postgresql:17.5@sha256:b1deeed2aa998b2f381e39c5cadb9ec06127708c8bd62965743af19abf21628f",
+    v18_6: "ghcr.io/cloudnative-pg/postgresql:18.6-standard-trixie@sha256:de572898499fab9406f0da51929da562f96f3be40ca79fafea8ec1a8d5b42065",
+} as const;
+
 export interface PostgresOptions {
-    /** Postgres (CloudNativePG) image. Required; keep apps on the same major version on one image. */
+    /** Postgres (CloudNativePG) image. Required; keep apps on the same major version on one image (prefer `POSTGRES_IMAGES`). */
     image: string;
+    /** Instance count. Defaults to `2` in Production and `1` in Development. */
     instances?: number;
+    /**
+     * Pod anti-affinity enforcement for multi-instance clusters.
+     * Defaults to `"required"` in Production (spreading instances across nodes,
+     * see #84) and `"preferred"` in Development (so single-node k3d can schedule).
+     */
+    podAntiAffinityType?: "required" | "preferred";
     imagePullPolicy?: string;
     storageClass?: string;
     size?: string;
     parameters?: Record<string, string>;
+    /** Custom `pg_hba.conf` rules appended before CNPG's fallback rules. */
+    pgHba?: string[];
+    /**
+     * Enforce TLS with SCRAM-SHA-256 and reject all plaintext TCP connections
+     * (`hostssl all all all scram-sha-256` + `hostnossl all all all reject`).
+     * Required for publicly reachable Postgres clusters.
+     */
+    requireTls?: boolean;
     monitoring?: boolean;
     backup?:
         | false
@@ -297,6 +338,30 @@ export interface ProbeOptions {
     failureThreshold?: number;
 }
 
+export interface WorkloadSecurityOptions {
+    /** Require a non-root UID. Default `true`. */
+    runAsNonRoot?: boolean;
+    /**
+     * Numeric UID for the container process. Required by Kubernetes when
+     * `runAsNonRoot` is `true` and the image sets a non-numeric `USER`
+     * (e.g. `USER nextjs`) or omits `USER` (defaulting to UID 0).
+     */
+    runAsUser?: number;
+    /** Numeric GID for the container process. Defaults to `runAsUser` when set. */
+    runAsGroup?: number;
+    /** Pod-level `fsGroup` for mounted volumes. Defaults to `runAsGroup ?? runAsUser` when set. */
+    fsGroup?: number;
+    /** Mount the container root filesystem read-only. Default `true`. */
+    readOnlyRootFilesystem?: boolean;
+    /**
+     * Writable `emptyDir` paths mounted into the container when
+     * `readOnlyRootFilesystem` is enabled. Defaults to `["/tmp"]`.
+     */
+    writableDirs?: string[];
+    /** Extra Linux capabilities to add back after dropping `ALL`. */
+    addCapabilities?: string[];
+}
+
 export interface DockerOptions {
     image: string;
     /** Resource base name. Default the app name. */
@@ -313,6 +378,8 @@ export interface DockerOptions {
     livenessProbe?: ProbeOptions;
     resources?: ResourceSpec;
     automountServiceAccountToken?: boolean;
+    /** Pod and container security context overrides. Defaults to the Restricted PSS profile. */
+    security?: WorkloadSecurityOptions;
     /** Workload/Service labels. Default the app's `app.kubernetes.io/*` labels. */
     labels?: Record<string, string>;
     /**
@@ -409,6 +476,9 @@ export class KirDevApp {
 
     private readonly syncWaves: boolean;
     private readonly declaredSecrets = new Set<string>();
+    private appSecretNeeded = false;
+    private readonly appSecretRequiredKeys = new Set<string>();
+    private readonly appSecretDevValues: Record<string, string> = {};
     private readonly dockerBuilders: DockerBuilder[] = [];
     /** Ingresses registered during app definition; materialized in `.build()`. */
     private readonly routes: { service: string; port: string; host: string; options: ExposeOptions }[] = [];
@@ -425,8 +495,18 @@ export class KirDevApp {
         this.app = new App();
         this.scope = new Chart(this.app, "chart", { namespace: this.namespace });
         if (options.createNamespace ?? true) {
+            const psaEnforce = options.podSecurityStandard ?? "restricted";
             const namespaceChart = new Chart(this.app, "namespace");
-            new kube.KubeNamespace(namespaceChart, "namespace", { metadata: { name: this.namespace } });
+            new kube.KubeNamespace(namespaceChart, "namespace", {
+                metadata: {
+                    name: this.namespace,
+                    labels: {
+                        "pod-security.kubernetes.io/enforce": psaEnforce,
+                        "pod-security.kubernetes.io/audit": "restricted",
+                        "pod-security.kubernetes.io/warn": "restricted",
+                    },
+                },
+            });
         }
 
         this.labels = {
@@ -463,11 +543,43 @@ export class KirDevApp {
         });
     }
 
-    /** Register a key of a manual secret; creates `${name}-secrets` on first use. */
+    /** Register a key of `${name}-secrets`; materialized once in `.build()`. */
+    registerAppSecretKey(key: string, options: { optional?: boolean; devValue?: string } = {}): string {
+        this.appSecretNeeded = true;
+        if (!options.optional) this.appSecretRequiredKeys.add(key);
+        if (environment.isDevelopment && !environment.isProduction && options.devValue !== undefined) {
+            this.appSecretDevValues[key] = options.devValue;
+        }
+        return `${this.name}-secrets`;
+    }
+
+    /** Ensure `${name}-secrets` is created on `.build()` and return its name. */
     appSecrets(): string {
+        this.appSecretNeeded = true;
+        return `${this.name}-secrets`;
+    }
+
+    private materializeAppSecrets(): void {
+        if (!this.appSecretNeeded) return;
         const name = `${this.name}-secrets`;
-        this.declareSecret(name);
-        return name;
+        if (this.declaredSecrets.has(name)) return;
+        this.declaredSecrets.add(name);
+
+        const requiredKeys = [...this.appSecretRequiredKeys].sort();
+        const annotations: Record<string, string> = {
+            ...this.wave(-25),
+            "argocd.argoproj.io/compare-options": "IgnoreExtraneous",
+            ...(requiredKeys.length > 0 ? { "kir-dev.hu/required-keys": requiredKeys.join(",") } : {}),
+        };
+        const devStringData =
+            environment.isDevelopment && !environment.isProduction && Object.keys(this.appSecretDevValues).length > 0
+                ? this.appSecretDevValues
+                : undefined;
+
+        new kube.KubeSecret(this.scope, name, {
+            metadata: { name, annotations },
+            stringData: devStringData,
+        });
     }
 
     // --- postgres ---------------------------------------------------------
@@ -489,16 +601,35 @@ export class KirDevApp {
         const externalClusterName = options.externalClusterName ?? "barman-backup";
         const image = options.image;
 
+        const instances = options.instances ?? (environment.isProduction ? 2 : 1);
+        const podAntiAffinityType =
+            options.podAntiAffinityType ?? (environment.isProduction ? "required" : "preferred");
+        const pgHba = [
+            ...(options.pgHba ?? []),
+            ...(options.requireTls ? ["hostssl all all all scram-sha-256", "hostnossl all all all reject"] : []),
+        ];
+
         const resources = options.resources ?? POSTGRES_RESOURCES;
         const baseSpec: cnpg.ClusterSpec = {
             primaryUpdateStrategy: cnpg.ClusterSpecPrimaryUpdateStrategy.UNSUPERVISED,
             primaryUpdateMethod: cnpg.ClusterSpecPrimaryUpdateMethod.SWITCHOVER,
-            instances: options.instances ?? 2,
+            instances,
             imageName: image,
             imagePullPolicy: options.imagePullPolicy ?? "IfNotPresent",
+            enableSuperuserAccess: false,
+            seccompProfile: { type: "RuntimeDefault" },
+            ...(instances > 1
+                ? {
+                      affinity: {
+                          enablePodAntiAffinity: true,
+                          podAntiAffinityType,
+                      },
+                  }
+                : {}),
             monitoring: { enablePodMonitor: options.monitoring ?? true },
             postgresql: {
                 parameters: { wal_level: "replica", shared_buffers: "128MB", ...options.parameters },
+                ...(pgHba.length > 0 ? { pgHba } : {}),
             },
             resources: cnpgResources(resources),
             storage: {
@@ -862,6 +993,50 @@ export class KirDevApp {
             });
         }
 
+        const security = options.security ?? {};
+        const runAsNonRoot = security.runAsNonRoot ?? true;
+        const runAsUser = security.runAsUser;
+        const runAsGroup = security.runAsGroup ?? runAsUser;
+        const fsGroup = security.fsGroup ?? runAsGroup;
+        const readOnlyRootFilesystem = security.readOnlyRootFilesystem ?? true;
+        const writableDirs = security.writableDirs ?? (readOnlyRootFilesystem ? ["/tmp"] : []);
+        const addCapabilities = security.addCapabilities ?? [];
+
+        const writableMounts = writableDirs.map((mountPath) => ({
+            name: writableVolumeName(mountPath),
+            mountPath,
+        }));
+        const allVolumeMounts: kube.VolumeMount[] = [
+            ...claims.map(({ volume }) => ({ name: volume.name, mountPath: volume.mountPath })),
+            ...writableMounts,
+        ];
+        const allVolumes: kube.Volume[] = [
+            ...claims.map(({ volume, claimName }) => ({
+                name: volume.name,
+                persistentVolumeClaim: { claimName },
+            })),
+            ...writableMounts.map(({ name }) => ({ name, emptyDir: {} })),
+        ];
+
+        const podSecurityContext: kube.PodSecurityContext = {
+            seccompProfile: { type: "RuntimeDefault" },
+            ...(runAsNonRoot ? { runAsNonRoot: true } : {}),
+            ...(runAsUser !== undefined ? { runAsUser } : {}),
+            ...(runAsGroup !== undefined ? { runAsGroup } : {}),
+            ...(fsGroup !== undefined ? { fsGroup, fsGroupChangePolicy: "OnRootMismatch" } : {}),
+        };
+        const containerSecurityContext: kube.SecurityContext = {
+            allowPrivilegeEscalation: false,
+            readOnlyRootFilesystem,
+            runAsNonRoot,
+            ...(runAsUser !== undefined ? { runAsUser } : {}),
+            ...(runAsGroup !== undefined ? { runAsGroup } : {}),
+            capabilities: {
+                drop: ["ALL"],
+                ...(addCapabilities.length > 0 ? { add: addCapabilities } : {}),
+            },
+        };
+
         new kube.KubeDeployment(this.scope, `${base}-deployment`, {
             metadata: { name: base, labels },
             spec: {
@@ -872,11 +1047,13 @@ export class KirDevApp {
                     metadata: { labels },
                     spec: {
                         automountServiceAccountToken: options.automountServiceAccountToken ?? false,
+                        securityContext: podSecurityContext,
                         containers: [
                             {
                                 name: containerName,
                                 image: options.image,
                                 imagePullPolicy: options.imagePullPolicy ?? "IfNotPresent",
+                                securityContext: containerSecurityContext,
                                 ports:
                                     ports.length > 0
                                         ? ports.map((port) => ({
@@ -897,22 +1074,10 @@ export class KirDevApp {
                                     ? tcpProbe(options.livenessProbe, defaultPortName)
                                     : undefined,
                                 resources: kubeResources(options.resources ?? WORKLOAD_RESOURCES),
-                                volumeMounts:
-                                    claims.length > 0
-                                        ? claims.map(({ volume }) => ({
-                                              name: volume.name,
-                                              mountPath: volume.mountPath,
-                                          }))
-                                        : undefined,
+                                volumeMounts: allVolumeMounts.length > 0 ? allVolumeMounts : undefined,
                             },
                         ],
-                        volumes:
-                            claims.length > 0
-                                ? claims.map(({ volume, claimName }) => ({
-                                      name: volume.name,
-                                      persistentVolumeClaim: { claimName },
-                                  }))
-                                : undefined,
+                        volumes: allVolumes.length > 0 ? allVolumes : undefined,
                         restartPolicy: "Always",
                     },
                 },
@@ -969,6 +1134,7 @@ export class KirDevApp {
      */
     build(): App {
         for (const workload of this.dockerBuilders) this.materializeDocker(workload);
+        this.materializeAppSecrets();
         for (const route of this.routes) this.addIngress(route.service, route.port, route.host, route.options);
         return this.app;
     }
@@ -1150,6 +1316,15 @@ export function createKirDevApp(name: string, options: KirDevAppOptions = {}): K
 }
 
 // --- helpers --------------------------------------------------------------
+
+/** Turn a mount path like `"/app/.next/cache"` into a valid DNS-label volume name. */
+function writableVolumeName(mountPath: string): string {
+    const slug = mountPath
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "");
+    return `writable-${slug || "root"}`.slice(0, 63).replace(/-+$/, "");
+}
 
 // The restic repository / restore resource names for a Garage volume. Kept
 // independent of the cluster name for compatibility with existing apps.

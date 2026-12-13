@@ -7,8 +7,30 @@ spec:
   selector:
     app: git-server
   ports:
-    - port: 9418
+    # Read-only git daemon endpoint for Argo CD (`receive-pack` is strictly forbidden here).
+    - name: git
+      port: 9418
       targetPort: 9418
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: git-server
+  namespace: argocd
+spec:
+  podSelector:
+    matchLabels:
+      app: git-server
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/part-of: argocd
+      ports:
+        - protocol: TCP
+          port: 9418
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -40,20 +62,49 @@ spec:
       labels:
         app: git-server
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: git
           image: nixery.dev/shell/git
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            capabilities:
+              drop:
+                - ALL
+          env:
+            - name: HOME
+              value: /tmp
           command: [ bash, -c ]
           args:
             - |
-              set -e
+              set -euo pipefail
               if [ ! -d /srv/k8s.git ]; then
                 git init --bare --initial-branch=main /srv/k8s.git
               fi
-              git -C /srv/k8s.git config daemon.receivepack true
-              exec git daemon --reuseaddr --export-all --enable=receive-pack --base-path=/srv --listen=0.0.0.0 --port=9418
+              # Cluster-reachable port 9418 is strictly read-only (`receive-pack` forbidden).
+              git daemon --reuseaddr --export-all --forbid-override=receive-pack --base-path=/srv --listen=0.0.0.0 --port=9418 &
+              RO_PID=$!
+              # Push-enabled listener is bound exclusively to pod loopback 127.0.0.1:9419,
+              # reachable only via `kubectl port-forward` from the host (`local-cluster.ts`).
+              git daemon --reuseaddr --export-all --enable=receive-pack --base-path=/srv --listen=127.0.0.1 --port=9419 &
+              RW_PID=$!
+              trap 'kill $RO_PID $RW_PID 2>/dev/null || true' EXIT TERM INT
+              wait -n $RO_PID $RW_PID
           ports:
-            - containerPort: 9418
+            - name: git
+              containerPort: 9418
           readinessProbe:
             exec:
               command:
@@ -74,7 +125,11 @@ spec:
           volumeMounts:
             - name: repos
               mountPath: /srv
+            - name: tmp
+              mountPath: /tmp
       volumes:
         - name: repos
           persistentVolumeClaim:
             claimName: git-server-repos
+        - name: tmp
+          emptyDir: {}

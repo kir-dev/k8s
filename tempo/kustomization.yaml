@@ -10,8 +10,23 @@ helmCharts:
     namespace: monitoring
     includeCRDs: true
     valuesInline:
+      serviceAccount:
+        automountServiceAccountToken: false
+      securityContext:
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
       tempo:
         repository: grafana/tempo
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+              - ALL
         resources:
           limits:
             cpu: 300m

@@ -9,6 +9,24 @@ image:
   # https://github.com/open-telemetry/opentelemetry-collector-releases/tree/main/distributions/otelcol
   repository: ghcr.io/open-telemetry/opentelemetry-collector-releases/opentelemetry-collector
 
+serviceAccount:
+  automountServiceAccountToken: false
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
 resources:
   limits:
     cpu: 200m
