@@ -64,9 +64,9 @@ Full-stack Hungarian recipe book application with interactive Mermaid cooking fl
 
 #### First-time setup
 
-1. **Publish the initial container images** in [kir-dev/Receptesch](https://github.com/kir-dev/Receptesch) by pushing to `main` (or triggering `Deploy backend` and `Deploy frontend` via `workflow_dispatch`), and verify both GHCR packages are public (or accessible to the cluster).
+1. **Publish the initial container images** in [kir-dev/Receptesch](https://github.com/kir-dev/Receptesch) by pushing to `main` (or triggering `Deploy backend` and `Deploy frontend` via `workflow_dispatch`), and verify both GHCR packages are public (or accessible to the cluster). Keep the `@sha256:` digests in [`versions.ts`](./versions.ts): Renovate's regex manager cannot insert a digest into a reference that has none, so without it every Renovate update fails with `Error updating branch: update failure` (while the job still exits `0`).
 2. **Create the Backblaze B2 bucket `receptesch-backups`** and an application key scoped to it.
-3. **Register the AuthSCH OAuth client** in the [AuthSCH Console](https://auth.sch.bme.hu/console) with redirect URI `https://receptesch.kir-dev.hu/login/oauth2/code/authsch` and scopes `openid`, `profile`, `email`.
+3. **Register the AuthSCH OAuth client** in the [AuthSCH Console](https://auth.sch.bme.hu/console) with redirect URI `https://receptesch.kir-dev.hu/login/oauth2/code/authsch` and scopes `openid`, `profile`, `email`, `pek.sch.bme.hu:profile`.
 4. **Add the DNS record in Vercel DNS** for `kir-dev.hu`:
    - Type: `A`
    - Name: `receptesch`
