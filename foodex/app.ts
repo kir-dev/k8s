@@ -9,7 +9,7 @@
 // it with a CNPG cluster; see the FoodEx repo's `migrateH2ToPostgres` Gradle
 // task for copying the existing rows over.
 
-import { createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
+import { POSTGRES_IMAGES, createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
 import { versions } from "./versions.ts";
 
 // Per-app Backblaze B2 bucket for the CNPG/Barman database backups.
@@ -25,7 +25,7 @@ const app = createKirDevApp("foodex", {
 });
 
 const db = app.addPostgres({
-    image: "ghcr.io/cloudnative-pg/postgresql:17.5",
+    image: POSTGRES_IMAGES.v17_5,
     instances: 1,
     backup: {
         provider: b2.withPrefix("postgres/"),
@@ -43,13 +43,17 @@ const backend = app.addDocker({
     image: versions.backend,
     imagePullPolicy: "Always",
     env: {
-        FOODEX_AUTHSCH_ID: manualSecret(),
-        FOODEX_AUTHSCH_KEY: manualSecret(),
+        FOODEX_AUTHSCH_ID: manualSecret({ devValue: "local-development" }),
+        FOODEX_AUTHSCH_KEY: manualSecret({ devValue: "local-development" }),
         FOODEX_BASEURL: "https://api.foodex.sch.bme.hu/",
         FOODEX_FRONTEND_URL: "https://foodex.sch.bme.hu",
         FOODEX_DATA_SOURCE: db.jdbcUri,
         SPRING_DATASOURCE_USERNAME: db.user,
         SPRING_DATASOURCE_PASSWORD: db.password,
+    },
+    // Upstream `eclipse-temurin` image omits `USER`; force an unprivileged UID.
+    security: {
+        runAsUser: 1000,
     },
     startupProbe: { path: "/api/homepage", periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 60 },
     readinessProbe: { path: "/api/homepage", periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3 },
@@ -63,6 +67,11 @@ const frontend = app.addDocker({
     labels: { ...app.labels, "app.kubernetes.io/component": "frontend" },
     image: versions.frontend,
     imagePullPolicy: "Always",
+    // Upstream `node:22-alpine` image omits `USER` (built-in `node` is UID 1000).
+    security: {
+        runAsUser: 1000,
+        writableDirs: ["/tmp", "/app/.next/cache"],
+    },
     startupProbe: { path: "/", periodSeconds: 5, timeoutSeconds: 3, failureThreshold: 30 },
     readinessProbe: { path: "/", periodSeconds: 10, timeoutSeconds: 3, failureThreshold: 3 },
     livenessProbe: { periodSeconds: 20, timeoutSeconds: 3, failureThreshold: 6 },

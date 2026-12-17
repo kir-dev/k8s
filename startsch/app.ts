@@ -3,10 +3,10 @@
 // https://start.sch.bme.hu
 
 import * as environment from "../.dev/environment.ts";
-import { createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
+import { POSTGRES_IMAGES, createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
 import { versions } from "./versions.ts";
 
-const production = environment.environment == "Production";
+const production = environment.isProduction;
 
 // `startsch-backups` is a dedicated bucket, not a shared one.
 const b2 = createBackblaze({
@@ -22,8 +22,7 @@ const app = createKirDevApp("startsch", {
 });
 
 const db = app.addPostgres({
-    image: "ghcr.io/cloudnative-pg/postgresql:17.5",
-    imagePullPolicy: "Always",
+    image: POSTGRES_IMAGES.v17_5,
     externalClusterName: "backblaze-backup",
     parameters: {
         // Only force WAL archiving every 20 minutes if the current segment is
@@ -83,6 +82,11 @@ const server = app
             OTEL_EXPORTER_OTLP_ENDPOINT: "http://opentelemetry-collector.monitoring.svc.cluster.local:4317",
             StartSch__PublicUrl: "https://start.sch.bme.hu",
             StartSch__EnabledModules__All: production ? "true" : "false",
+        },
+        // Base image `mcr.microsoft.com/dotnet/aspnet` defines `app` at UID 1654
+        // (`APP_UID`), though the upstream Dockerfile omits `USER`.
+        security: {
+            runAsUser: 1654,
         },
         resources: {
             limits: { cpu: "500m", memory: "500Mi", "ephemeral-storage": "200Mi" },

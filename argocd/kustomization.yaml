@@ -49,7 +49,7 @@ helmCharts:
                     export CDK8S_IMPORT_CACHE=/tmp/cdk8s-imports
 
                     cd ..
-                    bun install --frozen-lockfile
+                    bun install --frozen-lockfile --ignore-scripts
                     bun run cdk8s:import
                     bun run cdk8s:synth $ARGOCD_APP_NAME
               generate:
@@ -163,6 +163,14 @@ helmCharts:
             securityContext:
               runAsNonRoot: true
               runAsUser: 999
+              runAsGroup: 999
+              readOnlyRootFilesystem: true
+              allowPrivilegeEscalation: false
+              seccompProfile:
+                type: RuntimeDefault
+              capabilities:
+                drop:
+                  - ALL
             # Explicit requests/limits are required: the local vCluster doesn't
             # reflect injected defaults, and an ArgoCD controller panics
             # ("assignment to entry in nil map") on containers with none.

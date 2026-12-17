@@ -1,4 +1,5 @@
 import { $ } from "bun";
+import { randomBytes } from "node:crypto";
 import { dirname, join, resolve } from "node:path";
 import { existsSync, mkdirSync } from "node:fs";
 import { check, confirm, have, ok, text } from "./shell-utils";
@@ -19,6 +20,7 @@ const K3S_ARGS = [
 const GIT_SERVER_TARGET_BRANCH = "main";
 const GIT_SERVER_NAMESPACE = "argocd";
 const GIT_SERVER_SERVICE = "git-server";
+const GIT_SERVER_PUSH_PORT = 9419;
 const GIT_SERVER_PROXY_LOCAL_PORT = 19418;
 
 // CSI snapshot support for local development. Production uses Ceph RBD.
@@ -92,12 +94,20 @@ async function installGitServer(): Promise<void> {
 /**
  * Push the current HEAD into the in-cluster bare repo as `main`.
  *
- * The local port-forward is the only path from the host into vc2, so the
- * cluster's own git daemon can't be reached directly.
+ * The cluster-facing port (9418) is strictly read-only for Argo CD; pushes go
+ * to the pod's loopback-only receive-pack listener (127.0.0.1:9419) reached
+ * exclusively through `kubectl port-forward`.
  */
 async function publishHead(): Promise<void> {
     const forward = Bun.spawn(
-        ["kubectl", "-n", "argocd", "port-forward", `svc/git-server`, `${GIT_SERVER_PROXY_LOCAL_PORT}:9418`],
+        [
+            "kubectl",
+            "-n",
+            GIT_SERVER_NAMESPACE,
+            "port-forward",
+            `deployment/${GIT_SERVER_SERVICE}`,
+            `${GIT_SERVER_PROXY_LOCAL_PORT}:${GIT_SERVER_PUSH_PORT}`,
+        ],
         { stdout: "ignore", stderr: "ignore" },
     );
     try {
@@ -165,6 +175,26 @@ async function installHostPathCsiDriver(): Promise<void> {
     );
 }
 
+/**
+ * Seed local-only Grafana admin credentials so `kube-prometheus-stack` starts
+ * cleanly without storing a hardcoded password in Git.
+ */
+async function seedDevGrafanaSecret(): Promise<void> {
+    const existing = await $`kubectl -n monitoring get secret grafana-admin-credentials -o jsonpath='{.data.admin-password}'`
+        .quiet()
+        .nothrow();
+    if (existing.exitCode === 0 && existing.text().trim() !== "") return;
+
+    const password = randomBytes(18).toString("base64url");
+    await check($`kubectl apply -f ${join(ROOT, "monitoring/monitoring.yaml")}`);
+    // Use server-side apply with a distinct field manager so Argo CD's SSA on the
+    // metadata-only Secret manifest never adopts or clears the `data` field.
+    await check(
+        $`kubectl -n monitoring create secret generic grafana-admin-credentials --from-literal=admin-user=admin --from-literal=admin-password=${password} --dry-run=client -o yaml | kubectl apply --server-side --field-manager=manual-secret -f -`,
+    );
+    console.log("✓ seeded local Grafana admin credentials in secret monitoring/grafana-admin-credentials");
+}
+
 async function up(): Promise<void> {
     for (const bin of ["k3d", "vcluster", "kubectl", "helm", "git", "curl", "bun"]) {
         if (!(await have(bin))) {
@@ -178,7 +208,7 @@ async function up(): Promise<void> {
         console.warn("  ArgoCD only sees committed work; run `bun run local-cluster:sync` to publish HEAD.");
     }
 
-    await check($`bun install`.cwd(ROOT));
+    await check($`bun install --frozen-lockfile --ignore-scripts`.cwd(ROOT));
     await check($`bun run cdk8s:import`.cwd(ROOT));
 
     if (!(await k3dClusterExists())) {
@@ -195,6 +225,7 @@ async function up(): Promise<void> {
 
     await installArgoCd();
     await installGitServer();
+    await seedDevGrafanaSecret();
     await publishHead();
     await kubectlApplyCdk8sApp(applicationSet);
 

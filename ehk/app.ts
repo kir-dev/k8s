@@ -7,13 +7,13 @@
 import * as kube from "../imports/k8s";
 import * as traefik from "../imports/traefik.io.ts";
 import * as environment from "../.dev/environment.ts";
-import { createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
+import { POSTGRES_IMAGES, createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
 import { versions } from "./versions.ts";
 
 // Per-app Backblaze B2 bucket, shared by the CNPG/Barman DB backups
 // (`postgres/` prefix) and the VolSync/restic garage-volume backups
 // (`restic/` prefix).
-const backupBucket = environment.environment == "Production" ? "kir-dev-ehk-backups" : "ehk-test";
+const backupBucket = environment.isProduction ? "kir-dev-ehk-backups" : "ehk-test";
 const b2 = createBackblaze({
     endpoint: "https://s3.eu-central-003.backblazeb2.com",
     region: "eu-central-003",
@@ -26,7 +26,7 @@ const app = createKirDevApp("ehk", {
 });
 
 const db = app.addPostgres({
-    image: "ghcr.io/cloudnative-pg/postgresql:17.5",
+    image: POSTGRES_IMAGES.v17_5,
     backup: {
         provider: b2.withPrefix("postgres/"),
         schedule: "0 18 3 * * *",
@@ -55,9 +55,16 @@ const server = app.addDocker({
         S3_ACCESS_KEY_ID: s3.accessKeyId,
         S3_SECRET_ACCESS_KEY: s3.secretAccessKey,
         DATABASE_URI: db.uri,
-        // Set manually in production:
+        // Set manually in production (`ehk-secrets`):
         //   PAYLOAD_SECRET:
-        PAYLOAD_SECRET: environment.environment == "Development" ? "local-development-secret" : manualSecret(),
+        PAYLOAD_SECRET: manualSecret({ devValue: "local-development-secret" }),
+    },
+    // Image sets non-numeric `USER nextjs` (UID/GID 1001); numeric IDs are
+    // required by Kubernetes when `runAsNonRoot: true`. Next.js writes image
+    // optimization / ISR cache under `.next/cache`.
+    security: {
+        runAsUser: 1001,
+        writableDirs: ["/tmp", "/app/.next/cache"],
     },
     // Hit a Payload route so Payload's initialization (including
     // `prodMigrations`) completes before the pod reports Ready.

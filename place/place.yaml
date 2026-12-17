@@ -7,6 +7,10 @@ kind: Namespace
 apiVersion: v1
 metadata:
   name: place
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted
 
 ---
 
@@ -37,10 +41,14 @@ apiVersion: v1
 metadata:
   namespace: place
   name: place-secrets
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+    kir-dev.hu/required-keys: AuthSch__ClientId,AuthSch__ClientSecret
 # Set manually
 #stringData:
 #  AuthSch__ClientId:
 #  AuthSch__ClientSecret:
+#  Sentry__Dsn: (optional)
 
 ---
 
@@ -65,6 +73,9 @@ apiVersion: v1
 metadata:
   namespace: place
   name: place-backups-secrets
+  annotations:
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+    kir-dev.hu/required-keys: ACCESS_KEY_ID,ACCESS_SECRET_KEY
 
 ---
 
@@ -115,8 +126,14 @@ spec:
   primaryUpdateStrategy: unsupervised
   primaryUpdateMethod: switchover
   instances: 2
-  imageName: ghcr.io/cloudnative-pg/postgresql:18
-  imagePullPolicy: Always
+  imageName: ghcr.io/cloudnative-pg/postgresql:18@sha256:899d3ed526b659d77935dde0e6bf2d69dbbf17d3d8c6486ca8cfd04bd3c18533
+  imagePullPolicy: IfNotPresent
+  enableSuperuserAccess: false
+  seccompProfile:
+    type: RuntimeDefault
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
   monitoring:
     enablePodMonitor: true
   postgresql:
@@ -210,10 +227,26 @@ spec:
         app.kubernetes.io/name: place
         app.kubernetes.io/component: server
     spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: place
           image: ghcr.io/kir-dev/blace:latest@sha256:659822bfa259e657e01c10e0f1678c5515bc235cd78d7408003e39efa2e0e40d
           imagePullPolicy: Always
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            runAsNonRoot: true
+            runAsUser: 1654
+            runAsGroup: 1654
+            capabilities:
+              drop:
+                - ALL
           ports:
             - containerPort: 8080
               protocol: TCP
@@ -241,11 +274,30 @@ spec:
                   key: password
             - name: ConnectionStrings__Postgres
               value: "Host=$(DBHOST); Database=$(DBNAME); Username=$(DBUSER); Password=$(DBPASSWORD);"
+            - name: AuthSch__ClientId
+              valueFrom:
+                secretKeyRef:
+                  name: place-secrets
+                  key: AuthSch__ClientId
+                  optional: true
+            - name: AuthSch__ClientSecret
+              valueFrom:
+                secretKeyRef:
+                  name: place-secrets
+                  key: AuthSch__ClientSecret
+                  optional: true
+            - name: Sentry__Dsn
+              valueFrom:
+                secretKeyRef:
+                  name: place-secrets
+                  key: Sentry__Dsn
+                  optional: true
           envFrom:
             - configMapRef:
                 name: place-config
-            - secretRef:
-                name: place-secrets
+          volumeMounts:
+            - name: writable-tmp
+              mountPath: /tmp
           resources:
             limits:
               cpu: 500m
@@ -255,6 +307,9 @@ spec:
               cpu: 100m
               memory: 256Mi
               ephemeral-storage: 0
+      volumes:
+        - name: writable-tmp
+          emptyDir: {}
       restartPolicy: Always
 
 ---

@@ -13,10 +13,10 @@
 import * as kube from "../imports/k8s";
 import * as traefik from "../imports/traefik.io.ts";
 import * as environment from "../.dev/environment.ts";
-import { createBackblaze, createKirDevApp, interpolate, manualSecret } from "../.dev/kir-dev-app.ts";
+import { POSTGRES_IMAGES, createBackblaze, createKirDevApp, interpolate, manualSecret } from "../.dev/kir-dev-app.ts";
 import { versions } from "./versions.ts";
 
-const production = environment.environment == "Production";
+const production = environment.isProduction;
 
 // Dedicated bucket: CNPG/Barman DB backups under `postgres/`, VolSync/restic
 // backups of the uploads volume under `restic/`.
@@ -32,7 +32,7 @@ const app = createKirDevApp("schpincer", {
 });
 
 const db = app.addPostgres({
-    image: "ghcr.io/cloudnative-pg/postgresql:18.6-standard-trixie",
+    image: POSTGRES_IMAGES.v18_6,
     backup: production
         ? {
               provider: b2.withPrefix("postgres/"),
@@ -53,14 +53,22 @@ app.addDocker({
         // Hibernate keeps the schema up to date; there are no migrations.
         SCHPINCER_POSTGRES_DDL: "update",
         SCHPINCER_BASEURL: "https://schpincer.sch.bme.hu/",
-        SCHPINCER_AUTHSCH_ID: production ? manualSecret() : "local-development",
-        SCHPINCER_AUTHSCH_KEY: production ? manualSecret() : "local-development",
+        SCHPINCER_AUTHSCH_ID: manualSecret({ devValue: "local-development" }),
+        SCHPINCER_AUTHSCH_KEY: manualSecret({ devValue: "local-development" }),
         // Comma-separated AuthSCH UUIDs that get sysadmin on login, and tokens
         // for the `/api` endpoints. Both may be left unset.
         SCHPINCER_SYSADMINS: manualSecret({ optional: true }),
         API_TOKENS: manualSecret({ optional: true }),
+        // Override `server.port=80` from `application-env.properties` so the JVM
+        // can bind an unprivileged port as non-root without CAP_NET_BIND_SERVICE.
+        SERVER_PORT: "8080",
         // Trust Traefik's `X-Forwarded-*` headers (https scheme, client IP).
         SERVER_FORWARD_HEADERS_STRATEGY: "native",
+    },
+    // Upstream `eclipse-temurin` image omits `USER`; force UID/GID 1000
+    // (fsGroup: 1000 with OnRootMismatch grants write access to the uploads PVC).
+    security: {
+        runAsUser: 1000,
     },
     volumes: [
         {
@@ -86,7 +94,7 @@ app.addDocker({
         requests: { cpu: "100m", memory: "1Gi", "ephemeral-storage": "0" },
     },
 })
-    .port(80)
+    .port(8080)
     .publish("schpincer.sch.bme.hu");
 
 // The app exposes every actuator endpoint (`env`, `heapdump`, ...) without
