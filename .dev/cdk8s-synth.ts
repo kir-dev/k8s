@@ -7,7 +7,7 @@ if (!appName) {
     process.exit(1);
 }
 
-const outDir = join("dist", appName);
+const outDir = process.env.CDK8S_OUTDIR || join("dist", appName);
 process.env.CDK8S_OUTDIR = outDir;
 
 const appPath = resolve(import.meta.dir, "..", appName, "app.ts");
