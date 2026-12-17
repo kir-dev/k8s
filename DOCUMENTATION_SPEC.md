@@ -17,8 +17,15 @@ In terms of the project's deployment documentation:
 - It MUST list what services are used.
 - It MUST specify where the project is currently running, and you SHOULD add hyperlinks to the current deployment setup.
 - It MUST specify where the running configuration files are located, or you MUST add hyperlinks to their locations. If the project uses a GUI-based platform (e.g., Vercel), you SHOULD add hyperlinks to the platform's settings.
-- It MUST contain step-by-step deployment instructions for the project.
-  - The instructions SHOULD include project-specific terminal commands.
+- For projects deployed to Kir-Dev's Kubernetes cluster using Infrastructure as Code (Argo CD GitOps in this repository):
+  - It MUST link to the common [`IAC_DEPLOYMENT_GUIDE.md`](./IAC_DEPLOYMENT_GUIDE.md) instead of duplicating generic Argo CD / GitOps deployment instructions.
+  - It MUST document any app-specific operational details not covered by the common guide, including:
+    - required manual Secrets (secret names and keys; actual values belong on the Simonyi Wiki),
+    - app-specific database migrations, first-time setup, or cutover steps,
+    - app-specific maintenance, backup/restore nuances, or rollout quirks (e.g., single-replica `Recreate` downtime, custom middlewares).
+- For projects NOT deployed via Infrastructure as Code in this repository (e.g., Docker Compose on Lois, Vercel, external hosts):
+  - It MUST contain step-by-step deployment instructions for the project.
+    - The instructions SHOULD include project-specific terminal commands.
 - If the project is not deployed by Kir-Dev, it MUST contain the name of the hosting organization and the name(s) of the person(s) responsible for the deployment. Any personal contact information (e.g., email, phone) MUST be stored on the Simonyi Wiki rather than in the repository, and you SHOULD link to the relevant Simonyi Wiki page.
 
 In terms of the project's update/upgrade documentation:
