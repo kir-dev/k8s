@@ -7,9 +7,6 @@
 
 import { createKirDevApp } from "../.dev/kir-dev-app.ts";
 
-const app = createKirDevApp("example-k8s", {
-    namespace: "example-k8s",
-    createNamespace: true,
-});
+const app = createKirDevApp("example-k8s");
 
 export default app.build();

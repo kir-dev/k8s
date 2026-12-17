@@ -12,28 +12,19 @@
 
 import * as kube from "../imports/k8s";
 import * as traefik from "../imports/traefik.io.ts";
-import * as environment from "../.dev/environment.ts";
+import { isProduction } from "../.dev/environment.ts";
 import { createBackblaze, createKirDevApp, interpolate, manualSecret } from "../.dev/kir-dev-app.ts";
 import { versions } from "./versions.ts";
 
-const production = environment.environment == "Production";
-
 // Dedicated bucket: CNPG/Barman DB backups under `postgres/`, VolSync/restic
 // backups of the uploads volume under `restic/`.
-const b2 = createBackblaze({
-    endpoint: "https://s3.eu-central-003.backblazeb2.com",
-    region: "eu-central-003",
-    bucket: "schpincer-backups",
-});
+const b2 = createBackblaze("schpincer-backups");
 
-const app = createKirDevApp("schpincer", {
-    namespace: "schpincer",
-    createNamespace: true,
-});
+const app = createKirDevApp("schpincer");
 
 const db = app.addPostgres({
     image: "ghcr.io/cloudnative-pg/postgresql:18.6-standard-trixie",
-    backup: production
+    backup: isProduction
         ? {
               provider: b2.withPrefix("postgres/"),
               schedule: "0 30 3 * * *",
@@ -53,8 +44,8 @@ app.addDocker({
         // Hibernate keeps the schema up to date; there are no migrations.
         SCHPINCER_POSTGRES_DDL: "update",
         SCHPINCER_BASEURL: "https://schpincer.sch.bme.hu/",
-        SCHPINCER_AUTHSCH_ID: production ? manualSecret() : "local-development",
-        SCHPINCER_AUTHSCH_KEY: production ? manualSecret() : "local-development",
+        SCHPINCER_AUTHSCH_ID: isProduction ? manualSecret() : "local-development",
+        SCHPINCER_AUTHSCH_KEY: isProduction ? manualSecret() : "local-development",
         // Comma-separated AuthSCH UUIDs that get sysadmin on login, and tokens
         // for the `/api` endpoints. Both may be left unset.
         SCHPINCER_SYSADMINS: manualSecret({ optional: true }),
@@ -68,7 +59,7 @@ app.addDocker({
             name: "uploads",
             mountPath: "/permanent/external",
             size: "2Gi",
-            backup: production
+            backup: isProduction
                 ? {
                       provider: b2.withPrefix("restic/"),
                       schedule: "50 3 * * *",
