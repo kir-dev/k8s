@@ -29,7 +29,7 @@ const app = createKirDevApp("kir-dev-hu", {
 });
 
 const db = app.addPostgres({
-    image: "ghcr.io/cloudnative-pg/postgresql:17.5",
+    image: "ghcr.io/cloudnative-pg/postgresql:17.12-standard-bookworm",
     backup: production
         ? {
               provider: b2.withPrefix("postgres/"),
