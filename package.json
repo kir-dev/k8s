@@ -8,6 +8,7 @@
         "local-cluster:down": "bun .dev/local-cluster.ts down",
         "bootstrap-prod": "bun .dev/bootstrap-prod.ts",
         "renovate": "bun .dev/renovate.ts",
+        "test": "bun test",
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {
