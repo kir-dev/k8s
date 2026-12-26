@@ -1,14 +1,15 @@
 // https://github.com/kir-dev/Receptesch
 //
-// https://receptesch.kir-dev.hu
+// https://receptesch.sch.bme.hu
 //
 // Maintainer: Bácsi Miklós
 //
 // Spring Boot (Kotlin) backend (Postgres via CloudNativePG + Flyway, uploads
 // on a persistent volume) + Vite/React SPA served by unprivileged Nginx.
-// Both share `receptesch.kir-dev.hu` via path-based Traefik routing so session
+// Both share `receptesch.sch.bme.hu` via path-based Traefik routing so session
 // cookies stay same-origin and `/actuator` remains internal.
 
+import * as traefik from "../imports/traefik.io.ts";
 import * as environment from "../.dev/environment.ts";
 import { createBackblaze, createKirDevApp, manualSecret } from "../.dev/kir-dev-app.ts";
 import { versions } from "./versions.ts";
@@ -51,8 +52,8 @@ const backend = app.addDocker({
         RECEPTESCH_AUTHSCH_ID: production ? manualSecret() : "local-development",
         RECEPTESCH_AUTHSCH_KEY: production ? manualSecret() : "local-development",
         RECEPTESCH_ADMIN_IDS: manualSecret({ optional: true }),
-        RECEPTESCH_BASEURL: "https://receptesch.kir-dev.hu/",
-        RECEPTESCH_FRONTEND_URL: "https://receptesch.kir-dev.hu",
+        RECEPTESCH_BASEURL: "https://receptesch.sch.bme.hu/",
+        RECEPTESCH_FRONTEND_URL: "https://receptesch.sch.bme.hu",
         RECEPTESCH_DATA_SOURCE: db.jdbcUri,
         SPRING_DATASOURCE_USERNAME: db.user,
         SPRING_DATASOURCE_PASSWORD: db.password,
@@ -99,12 +100,12 @@ const frontend = app.addDocker({
     },
 });
 
-frontend.port(8080);
+const frontendHttp = frontend.port(8080);
 
-// Single DNS entry (`receptesch.kir-dev.hu`, managed in Vercel DNS -> 152.66.192.38).
+// Primary DNS entry (`receptesch.sch.bme.hu`, managed by KSZK -> 152.66.192.38).
 // `/actuator` is intentionally omitted here so probes hit the pod directly while
 // external traffic never reaches actuator endpoints.
-app.publish("receptesch.kir-dev.hu", {
+app.publish("receptesch.sch.bme.hu", {
     paths: [
         { path: "/api", pathType: "Prefix", service: "receptesch-backend", port: "http" },
         { path: "/oauth2", pathType: "Prefix", service: "receptesch-backend", port: "http" },
@@ -112,6 +113,25 @@ app.publish("receptesch.kir-dev.hu", {
         { path: "/logout", pathType: "Prefix", service: "receptesch-backend", port: "http" },
         { path: "/", pathType: "Prefix", service: "receptesch-frontend", port: "http" },
     ],
+});
+
+// Permanent redirect from the old `receptesch.kir-dev.hu` domain to
+// `https://receptesch.sch.bme.hu`. Uses its own Ingress + TLS secret so
+// cert-manager issues its certificate independently of the primary cert.
+new traefik.Middleware(app.scope, "redirect-to-primary", {
+    metadata: { name: "redirect-to-primary", labels: app.labels },
+    spec: {
+        redirectRegex: {
+            regex: "^https?://receptesch\\.kir-dev\\.hu(?::\\d+)?(.*)",
+            replacement: "https://receptesch.sch.bme.hu${1}",
+            permanent: true,
+        },
+    },
+});
+
+frontendHttp.publish("receptesch.kir-dev.hu", {
+    name: "receptesch-kir-dev-hu",
+    middlewares: ["receptesch-redirect-to-primary@kubernetescrd"],
 });
 
 export default app.build();

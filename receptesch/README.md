@@ -1,14 +1,14 @@
 # Receptesch (`receptesch`)
 
 > **Maintenance Rule:** Update this documentation whenever infrastructure, configuration, dependencies, or deployment workflows change.
-> **Last Updated:** 2026-12-16 by [@MiklosBacsi](https://github.com/MiklosBacsi)
+> **Last Updated:** 2026-12-25 by [@albi005](https://github.com/albi005)
 
 ---
 
 ## 1. Overview & Public URLs
 
 - **Repository:** [github.com/kir-dev/Receptesch](https://github.com/kir-dev/Receptesch)
-- **Production URL(s):** [receptesch.kir-dev.hu](https://receptesch.kir-dev.hu)
+- **Production URL(s):** [receptesch.sch.bme.hu](https://receptesch.sch.bme.hu) (`receptesch.kir-dev.hu` permanently redirects here)
 - **Maintainer:** Bácsi Miklós
 - **Personal & Private Info:** [Simonyi Wiki](https://wiki.simonyi.bme.hu) (TODO: link the Receptesch page once created)
 
@@ -22,14 +22,14 @@ Full-stack Hungarian recipe book application with interactive Mermaid cooking fl
 
 | Component | Technology / Service | Purpose |
 | :--- | :--- | :--- |
-| **Frontend** | React 19 + Vite SPA served by `nginxinc/nginx-unprivileged:1.27-alpine` (2 replicas) | Static SPA UI (`receptesch.kir-dev.hu/`) |
+| **Frontend** | React 19 + Vite SPA served by `nginxinc/nginx-unprivileged:1.27-alpine` (2 replicas) | Static SPA UI (`receptesch.sch.bme.hu/`) |
 | **Backend** | Spring Boot 4 (Kotlin, Java 25) | REST API (`/api/**`) and AuthSCH OIDC flow (`/oauth2/**`, `/login/oauth2/**`, `/logout`) |
 | **Database** | PostgreSQL 17.5 (CloudNativePG, 2 instances in prod) | Primary data store; schema managed by Flyway (`V1`–`V3`) with Hibernate `ddl-auto=validate` |
 | **File storage** | `receptesch-backend-uploads` PVC (`memory-ssd`, 2Gi) mounted at `/data/uploads` | Uploaded recipe cover photos served at `/api/uploads/**` |
 | **Backups** | Backblaze B2 bucket `receptesch-backups` | Barman (`postgres/`) and VolSync/restic (`restic/receptesch-backend-uploads`) |
 | **Auth** | AuthSCH (OAuth2/OIDC) | Sign-in and user provisioning |
-| **DNS** | Vercel DNS (`kir-dev.hu` zone) | `A` record `receptesch.kir-dev.hu` → `152.66.192.38` |
-| **Ingress** | Traefik + cert-manager (Let's Encrypt) | Single-host TLS + path routing on `receptesch.kir-dev.hu` (`/actuator` stays internal) |
+| **DNS** | KSZK (`sch.bme.hu` zone) + Vercel DNS (`kir-dev.hu` zone) | `A` record `receptesch.sch.bme.hu` → `152.66.192.38` (plus `receptesch.kir-dev.hu` → `152.66.192.38` for permanent redirect) |
+| **Ingress** | Traefik + cert-manager (Let's Encrypt) | Single-host TLS + path routing on `receptesch.sch.bme.hu` (`/actuator` stays internal), plus 301 redirect from `receptesch.kir-dev.hu` |
 | **Container images** | `ghcr.io/kir-dev/receptesch-backend`, `ghcr.io/kir-dev/receptesch-frontend` | Built and published by the app repo's GitHub Actions |
 | **Orchestration** | Kir-Dev Kubernetes (`vc2` vCluster) & Argo CD | Hosting & GitOps deployment |
 
@@ -54,8 +54,8 @@ Full-stack Hungarian recipe book application with interactive Mermaid cooking fl
   | `receptesch-backend-uploads-backup-secrets` | `RESTIC_PASSWORD`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` (Backblaze B2 application key) |
 
 - **GUI Platform Settings:**
-  - **DNS:** [Vercel DNS (`kir-dev.hu`)](https://vercel.com/kir-dev/~/domains/kir-dev.hu) — `A` record `receptesch` → `152.66.192.38`
-  - **AuthSCH:** [AuthSCH Developer Console](https://auth.sch.bme.hu/console) — redirect URI `https://receptesch.kir-dev.hu/login/oauth2/code/authsch`
+  - **DNS:** KSZK (`sch.bme.hu` zone) — `A` record `receptesch.sch.bme.hu` → `152.66.192.38`; [Vercel DNS (`kir-dev.hu`)](https://vercel.com/kir-dev/~/domains/kir-dev.hu) — `A` record `receptesch` → `152.66.192.38` (301 redirect)
+  - **AuthSCH:** [AuthSCH Developer Console](https://auth.sch.bme.hu/console) — redirect URI `https://receptesch.sch.bme.hu/login/oauth2/code/authsch`
   - **Backups:** Backblaze B2 (`receptesch-backups` bucket)
   - **CI/CD:** GitHub repository environment `production` secret `KIR_DEV_BOT_PAT` in [kir-dev/Receptesch](https://github.com/kir-dev/Receptesch)
   - **GitOps:** [Argo CD Application](https://argocd.kir-dev.hu/applications/receptesch)
@@ -66,10 +66,10 @@ Full-stack Hungarian recipe book application with interactive Mermaid cooking fl
 
 1. **Publish the initial container images** in [kir-dev/Receptesch](https://github.com/kir-dev/Receptesch) by pushing to `main` (or triggering `Deploy backend` and `Deploy frontend` via `workflow_dispatch`), and verify both GHCR packages are public (or accessible to the cluster). Keep the `@sha256:` digests in [`versions.ts`](./versions.ts): Renovate's regex manager cannot insert a digest into a reference that has none, so without it every Renovate update fails with `Error updating branch: update failure` (while the job still exits `0`).
 2. **Create the Backblaze B2 bucket `receptesch-backups`** and an application key scoped to it.
-3. **Register the AuthSCH OAuth client** in the [AuthSCH Console](https://auth.sch.bme.hu/console) with redirect URI `https://receptesch.kir-dev.hu/login/oauth2/code/authsch` and scopes `openid`, `profile`, `email`, `pek.sch.bme.hu:profile`.
-4. **Add the DNS record in Vercel DNS** for `kir-dev.hu`:
+3. **Register the AuthSCH OAuth client** in the [AuthSCH Console](https://auth.sch.bme.hu/console) with redirect URI `https://receptesch.sch.bme.hu/login/oauth2/code/authsch` and scopes `openid`, `profile`, `email`, `pek.sch.bme.hu:profile`.
+4. **Request the DNS record from KSZK** for `sch.bme.hu`:
    - Type: `A`
-   - Name: `receptesch`
+   - Name: `receptesch.sch.bme.hu`
    - Value: `152.66.192.38` (Traefik LoadBalancer in `vc2`)
 5. **Merge `receptesch/` into `kir-dev/k8s`.** Argo CD creates the `receptesch` namespace, an empty CNPG PostgreSQL 17 cluster (`receptesch-db`), PVCs, Services, Ingress, and empty Secrets.
 6. **Populate the Secrets in `vc2`** (replace placeholders with values from the Simonyi Wiki):
@@ -93,7 +93,7 @@ Full-stack Hungarian recipe book application with interactive Mermaid cooking fl
    kubectl -n receptesch rollout status deployment/receptesch-backend
    kubectl -n receptesch rollout status deployment/receptesch-frontend
    kubectl -n receptesch get certificate receptesch-tls-cert
-   curl -fsS https://receptesch.kir-dev.hu/api/categories
+   curl -fsS https://receptesch.sch.bme.hu/api/categories
    ```
    Flyway automatically applies `V1`–`V3` on first backend startup, leaving user/recipe tables empty with the default Hungarian categories and tags seeded.
 
@@ -105,7 +105,7 @@ Full-stack Hungarian recipe book application with interactive Mermaid cooking fl
    ```bash
    kubectl -n receptesch rollout status deployment/receptesch-backend
    kubectl -n receptesch rollout status deployment/receptesch-frontend
-   curl -fsS -o /dev/null https://receptesch.kir-dev.hu/
+   curl -fsS -o /dev/null https://receptesch.sch.bme.hu/
    ```
 
 ---
@@ -127,4 +127,4 @@ Full-stack Hungarian recipe book application with interactive Mermaid cooking fl
 
 1. **Database upgrades:** Take an on-demand CNPG backup before changing the PostgreSQL image version in `./app.ts`.
 2. **Backend (`receptesch-backend`):** Deploy backend first when introducing new API fields or additive Flyway migrations, and wait for `/actuator/health/readiness` to go green.
-3. **Frontend (`receptesch-frontend`):** Deploy frontend once the backend rollout succeeds and verify AuthSCH sign-in, recipe browsing, and image loading on `https://receptesch.kir-dev.hu`.
+3. **Frontend (`receptesch-frontend`):** Deploy frontend once the backend rollout succeeds and verify AuthSCH sign-in, recipe browsing, and image loading on `https://receptesch.sch.bme.hu`.
