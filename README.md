@@ -11,43 +11,52 @@ The documentation specification can be found in [`DOCUMENTATION_SPEC.md`](https:
 
 ## Running locally
 
-This setup requires installing quite a few tools:
-[docker](https://docs.docker.com/engine/install/),
-[kubectl](https://kubernetes.io/docs/tasks/tools/#kubectl),
-[bun](https://bun.com/docs/installation),
-[k3d](https://k3d.io/stable/#installation),
-[helm](https://helm.sh/docs/intro/install),
-and [vcluster](https://www.vcluster.com/install).
-The recommended way is to:
-- [install the Nix package manager](https://nixos.org/download/#download-nix),
-- [install Docker](https://docs.docker.com/engine/install/),
-- then `nix develop` in the repo root to enter a shell with all the necessary tools:
+This repository is Nix-first: `flake.nix` pins the full toolchain (`kubectl`, `helm`, `k3d`, `vcluster`, `bun`, `nodejs`, `typescript`, `kubeconform`, `argocd`, `k9s`, `yq`, `jq`, etc.) so local machines and GitHub Actions CI never drift.
+
+Prerequisites:
+- [Nix](https://nixos.org/download/#download-nix) (with flakes enabled)
+- [Docker](https://docs.docker.com/engine/install/) (only needed when running the local `k3d` cluster)
 
 ```bash
 git clone https://github.com/kir-dev/k8s
 cd k8s
 
-# enter the nix dev shell (if using nix)
+# Option A: run tasks directly via Nix apps (no manual shell setup needed)
+nix flake check               # fast offline checks (Nix lint/fmt, YAML, repo structure, TS syntax)
+nix run .#validate            # full validation (typecheck, cdk8s synth, resource limits, kubeconform, kustomize/helm)
+nix run .#validate -- --fast  # skip Kustomize/Helm rendering for faster iteration
+nix run .#local-up            # create a local k3d + nested vCluster + ArgoCD setup
+nix run .#local-sync          # push committed HEAD to the local cluster and refresh ArgoCD
+nix run .#local-down          # delete the local k3d cluster
+
+# Option B: enter the Nix dev shell (or run `direnv allow` to auto-load via .envrc)
 nix develop
 
-# install JS dependencies,
-# rerun anytime dependencies in package.json change!
+# install JS dependencies (rerun anytime package.json changes)
 bun install
 
-# install Kubernetes Custom Resource Definitions so that they are usable through TypeScript,
-# rerun anytime cdk8s.yaml changes!
+# generate Kubernetes CRD TypeScript bindings (rerun anytime cdk8s.yaml changes)
 bun run cdk8s:import
 
-# creates a k3d cluster very similar to prod
+# typecheck / synthesize / manage the local cluster
+bun run typecheck
+bun run cdk8s:synth <app-name>
 bun run local-cluster:up
-
-# update the local config, commit!,
-# then run this to push your changes to the local cluster
 bun run local-cluster:sync
-
-# delete the local k3d cluster
 bun run local-cluster:down
 ```
+
+Available Nix commands (`nix flake show` lists all of them):
+- `nix develop` — shell with all Kubernetes, cdk8s, YAML, and Nix tools
+- `nix flake check` — pure offline checks (Nix formatting/linting, GitHub Actions lint, YAML lint, repo structure, TypeScript syntax)
+- `nix fmt` — format `flake.nix` with `nixfmt`
+- `nix run .#import` — `bun install --frozen-lockfile` + `bun run cdk8s:import`
+- `nix run .#synth [app ...]` — synthesize one or all cdk8s apps into `dist/`
+- `nix run .#typecheck` — install deps/imports and run `tsc --noEmit`
+- `nix run .#validate [-- --fast]` — run the same full validation pipeline as CI
+- `nix run .#local-up` / `.#local-sync` / `.#local-down` — manage the local k3d cluster
+- `nix run .#bootstrap-prod` — bootstrap production `vc2`, ArgoCD, and `ApplicationSet`
+- `nix run .#renovate -- <app-name>` — run Renovate for a single app
 
 If you encounter any issues, [open a GitHub issue](https://github.com/kir-dev/k8s/issues/new),
 so that others won't have to run into them again.
