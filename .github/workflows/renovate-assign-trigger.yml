@@ -1,0 +1,97 @@
+name: Assign Renovate PR trigger user
+
+on:
+  pull_request_target:
+    types: [opened, edited]
+
+permissions: {}
+
+concurrency:
+  group: renovate-assign-trigger-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  assign-trigger-user:
+    if: >-
+      github.event.pull_request.state == 'open' &&
+      github.event.pull_request.user.login == 'kir-dev-bot' &&
+      github.actor == 'kir-dev-bot'
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Assign and request review from triggering user
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request;
+            if (!pr) {
+              core.info("No pull_request payload present; skipping.");
+              return;
+            }
+
+            const markerRe = /<!--\s*kir-dev:renovate-trigger-actor=([^\s>]+)\s*-->/;
+            const usernameRe = /^[a-zA-Z0-9](?:[a-zA-Z0-9]|-(?=[a-zA-Z0-9])){0,38}$/;
+            const ignoredActors = new Set(["kir-dev-bot"]);
+
+            const match = (pr.body ?? "").match(markerRe);
+            const rawActor = match?.[1]?.trim();
+            const lowerActor = rawActor?.toLowerCase();
+
+            if (
+              !rawActor ||
+              !lowerActor ||
+              lowerActor.endsWith("[bot]") ||
+              ignoredActors.has(lowerActor) ||
+              lowerActor === pr.user?.login?.toLowerCase() ||
+              !usernameRe.test(rawActor)
+            ) {
+              core.info("No eligible Renovate trigger actor found in PR body; skipping.");
+              return;
+            }
+
+            const { owner, repo } = context.repo;
+            const existingAssignees = new Set(
+              (pr.assignees ?? []).map((user) => user.login.toLowerCase()),
+            );
+
+            if (existingAssignees.has(lowerActor)) {
+              core.info(`@${rawActor} is already assigned to PR #${pr.number}.`);
+            } else {
+              try {
+                await github.rest.issues.addAssignees({
+                  owner,
+                  repo,
+                  issue_number: pr.number,
+                  assignees: [rawActor],
+                });
+                core.info(`Added @${rawActor} as assignee on PR #${pr.number}.`);
+              } catch (error) {
+                core.warning(
+                  `Could not assign @${rawActor} to PR #${pr.number} (skipping): ${error?.message ?? error}`,
+                );
+              }
+            }
+
+            const existingReviewers = new Set(
+              (pr.requested_reviewers ?? []).map((user) => user.login.toLowerCase()),
+            );
+
+            if (existingReviewers.has(lowerActor)) {
+              core.info(`Review already requested from @${rawActor} on PR #${pr.number}.`);
+            } else {
+              try {
+                await github.rest.pulls.requestReviewers({
+                  owner,
+                  repo,
+                  pull_number: pr.number,
+                  reviewers: [rawActor],
+                });
+                core.info(`Requested review from @${rawActor} on PR #${pr.number}.`);
+              } catch (error) {
+                core.warning(
+                  `Could not request review from @${rawActor} on PR #${pr.number} (skipping): ${error?.message ?? error}`,
+                );
+              }
+            }
