@@ -36,41 +36,30 @@
 
 ### Configuration Files
 
-- **Repository Configs:** [`./app.ts`](./app.ts), [`./manifests/`](./manifests/)
-- **Server / Runtime Config Location:** Sealed Secrets in [`./manifests/secrets.yaml`](./manifests/secrets.yaml) (unencrypted values are stored on the [Simonyi Wiki](https://wiki.simonyi.bme.hu/kir-dev/projects/example#secrets))
+- **Repository Configs:** [`./app.ts`](./app.ts) (real Renovate-enabled apps also include `./versions.ts` and `./renovate.ts`)
+- **Server / Runtime Config Location:** Non-secret env vars live in `app.ts`. Manual Secrets are created empty by Argo CD (`IgnoreExtraneous`) and populated out-of-band; unencrypted values are stored on the [Simonyi Wiki](https://wiki.simonyi.bme.hu/kir-dev/projects/example#secrets):
+
+  | Secret | Keys |
+  | :--- | :--- |
+  | `example-secrets` | `AUTHSCH_CLIENT_ID`, `AUTHSCH_CLIENT_SECRET` |
+
 - **GUI Platform Settings:** [ArgoCD Application Settings](https://argocd.kir-dev.hu/applications/example-k8s), [AuthSCH Developer Console](https://auth.sch.bme.hu/console)
 
-### Step-by-Step Deployment Instructions
+### Deployment & App-Specific Operations
 
-1. **Verify cluster access and check the current namespace state:**
-   ```bash
-   kubectl get all -n example-k8s
-   ```
+This project is deployed to Kir-Dev's Kubernetes cluster using Argo CD GitOps. Follow the common [`IAC_DEPLOYMENT_GUIDE.md`](../IAC_DEPLOYMENT_GUIDE.md) for standard releases, secret patching, DNS/TLS, backups, and rollbacks.
 
-2. **Pull the latest changes in the `k8s` repository and update secrets (if environment variables changed):**
-   ```bash
-   git pull origin main
-   kubectl create secret generic example-env \
-     --namespace example-k8s \
-     --from-env-file=.env.production \
-     --dry-run=client -o yaml | kubeseal --format yaml > example-k8s/manifests/secrets.yaml
-   ```
+App-specific steps and quirks:
 
-3. **Update image tags or configuration in `./app.ts` (or `./manifests/`), then commit and push to trigger ArgoCD sync:**
-   ```bash
-   git add example-k8s/
-   git commit -m "chore(example-k8s): update deployment config"
-   git push origin main
-   ```
-
-4. **Monitor the rollout, run database migrations (if needed), and verify health:**
-   ```bash
-   kubectl rollout status deployment/example-backend -n example-k8s
-   kubectl rollout status deployment/example-frontend -n example-k8s
-   kubectl exec -n example-k8s deploy/example-backend -- npx prisma migrate deploy
-   curl -I [https://api.example.sch.bme.hu](https://api.example.sch.bme.hu)
-   curl -I [https://example.sch.bme.hu](https://example.sch.bme.hu)
-   ```
+- **Database migrations:** Run Prisma migrations after a rollout if schema changes are not applied automatically on startup:
+  ```bash
+  kubectl exec -n example-k8s deploy/example-backend -- npx prisma migrate deploy
+  ```
+- **Health verification:**
+  ```bash
+  curl -fsSI https://api.example.sch.bme.hu
+  curl -fsSI https://example.sch.bme.hu
+  ```
 
 ---
 
