@@ -25,6 +25,7 @@ export function appConfig(app: string, options: RenovateAppOptions = {}): AllCon
         repositories: [
             {
                 repository,
+                prHourlyLimit: 0,
                 enabledManagers: ["custom.regex"],
                 customManagers: [
                     {
